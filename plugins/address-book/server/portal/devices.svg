@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 218" fill="none">
+ <defs>
+  <linearGradient id="glass" x2=".8" y2="1"><stop stop-color="#98eaff"/><stop offset="1" stop-color="#356bde"/></linearGradient>
+  <linearGradient id="front" x2=".8" y2="1"><stop stop-color="#e4faff"/><stop offset="1" stop-color="#84cef7"/></linearGradient>
+ </defs>
+ <ellipse cx="187" cy="193" rx="137" ry="12" fill="#397ce0" opacity=".11"/>
+ <g stroke="#82acec" stroke-dasharray="3 7" stroke-width="2.5" stroke-linecap="round">
+  <path d="M37 106V78Q37 58 57 58H269Q316 58 316 98V151"/>
+  <path d="M57 161Q57 184 91 184H286"/>
+ </g>
+ <g fill="#fff" stroke="#478fee" stroke-width="3"><circle cx="37" cy="90" r="5"/><circle cx="316" cy="93" r="5"/></g>
+ <path d="M162 142H199L206 177H155Z" fill="#a5bfdf"/>
+ <rect x="139" y="174" width="84" height="7" rx="3.5" fill="#fff" stroke="#83a6d9" stroke-width="2"/>
+ <rect x="80" y="24" width="201" height="131" rx="14" fill="white" stroke="#7ea7dc" stroke-width="2"/>
+ <rect x="88" y="32" width="185" height="105" rx="7" fill="url(#glass)"/>
+ <path d="M88 96Q130 113 180 81T273 64V130Q273 137 266 137H95Q88 137 88 130Z" fill="#2561d9" opacity=".56"/>
+ <circle cx="180" cy="146" r="3" fill="#92b9e5"/>
+ <rect x="116" y="48" width="78" height="52" rx="6" fill="#fff" opacity=".23"/>
+ <path d="M168 66L204 81 190 85 201 98 194 104 183 91 178 104Z" fill="white" stroke="#205dc4" stroke-width="2.5" stroke-linejoin="round"/>
+ <path d="M35 129V116Q35 109 43 109H78L90 120H135Q143 120 143 128V175H35Z" fill="#297cea"/>
+ <path d="M30 135Q29 128 37 128H142Q150 128 149 136L141 184Q140 190 132 190H46Q39 190 38 183Z" fill="url(#front)" stroke="#fff" stroke-width="2"/>
+ <rect x="70" y="147" width="39" height="25" rx="4" fill="none" stroke="#4285d7" stroke-width="3"/>
+ <path d="M83 178H96M89 172V178" stroke="#4285d7" stroke-width="3" stroke-linecap="round"/>
+ <rect x="216" y="119" width="106" height="70" rx="7" fill="#244f98"/>
+ <rect x="221" y="124" width="96" height="59" rx="3" fill="url(#glass)"/>
+ <path d="M221 165Q259 172 279 150T317 141V183H221Z" fill="#4271db"/>
+ <path d="M205 187H333Q332 196 321 196H217Q206 196 205 187Z" fill="white" stroke="#85a6da" stroke-width="2"/>
+</svg>

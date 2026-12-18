@@ -1,3 +1,6 @@
+#if ADDRESS_BOOK_PROTOTYPE
+import TailAddressBook
+#endif
 import CoreGraphics
 import Darwin
 import Foundation
@@ -89,6 +92,13 @@ actor HostHTTPServer {
     private static let authWindowSeconds: TimeInterval = 60
     private static let authMaxFailures = 5
 
+    // Independent of the optional plugin. Missing plugin must not unlock managed hosts.
+    private let managed: Bool
+    #if ADDRESS_BOOK_PROTOTYPE
+    private let access: PrototypeAccess?
+    private let ticket: URL
+    #endif
+
     private let listener: TailHTTPServer
     private let pacer: HTTPTransferPacer
     private var directListener: TailHTTPServer?
@@ -149,8 +159,16 @@ actor HostHTTPServer {
         createUpload: @escaping UploadCreator,
         downloadLookup: @escaping DownloadLookup,
         appleTouchIconProvider: (@Sendable () -> Data?)? = nil,
-        pacer: HTTPTransferPacer = .shared
+        pacer: HTTPTransferPacer = .shared,
+        managementMarker: URL = SettingsStore.defaultURL.appendingPathExtension("managed"),
+        closeManagedSession: (@Sendable (String) async -> Void)? = nil
     ) {
+        var info = stat()
+        managed = lstat(managementMarker.path, &info) == 0 || errno != ENOENT
+        #if ADDRESS_BOOK_PROTOTYPE
+        access = managed ? closeManagedSession.map { PrototypeAccess(close: $0) } : nil
+        ticket = managementMarker.appendingPathExtension("ticket")
+        #endif
         self.pacer = pacer
         self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
         self.webRoot = webRoot
@@ -170,6 +188,9 @@ actor HostHTTPServer {
     }
 
     func stop() async {
+        #if ADDRESS_BOOK_PROTOTYPE
+        await access?.revoke()
+        #endif
         directGeneration &+= 1
         directConfig.enabled = false
         await stopDirect()
@@ -269,6 +290,35 @@ actor HostHTTPServer {
             return .error("Unknown host.", status: 403)
         }
 
+        if managed && !local {
+            #if ADDRESS_BOOK_PROTOTYPE
+            if let access {
+                if request.method == "POST", request.path == "/api/prototype/approve" {
+                    guard originMatches(headers["origin"], expected: origin),
+                          let body = try? await request.readBodyData(maxBytes: 128),
+                          let cookie = await access.redeem(body, ticket: ticket) else {
+                        return .error("Approval denied.", status: 403)
+                    }
+                    return HostResponse(status: 302, headers: [
+                        "location": "/", "cache-control": "no-store",
+                        "set-cookie": cookie + "; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=120"
+                    ])
+                }
+                if !(await access.authorize(cookie: headers["cookie"], method: request.method, path: request.path)) {
+                    if request.method == "GET", request.path == "/" || request.path.hasPrefix("/display/") {
+                        return HostResponse(status: 200, type: "text/html; charset=utf-8",
+                                            body: Data(PrototypeAccess.loginPage.utf8))
+                    }
+                    return .error("Managed access required.", status: 403)
+                }
+            } else {
+                return .error("Managed access unavailable.", status: 403)
+            }
+            #else
+            return .error("Managed access unavailable.", status: 403)
+            #endif
+        }
+
         let clientIP = headers["x-forwarded-for"]?.split(separator: ",").last?
             .trimmingCharacters(in: .whitespaces)
         return await response(to: request, local: local, direct: false, origin: origin, clientIP: clientIP, hostHeader: host)
@@ -277,6 +327,7 @@ actor HostHTTPServer {
     // MARK: - Direct Network (LAN / VPN) Handler
 
     private func httpResponseDirect(to request: HTTPRequest) async -> HostResponse {
+        guard !managed else { return .error("Managed host requires Tailscale HTTPS.", status: 403) }
         guard directConfig.enabled, !directConfig.token.isEmpty else {
             return .error("Direct Network is disabled.", status: 403)
         }
@@ -679,6 +730,24 @@ actor HostHTTPServer {
                     hostHeader: hostHeader,
                     query: request.query
                 )
+                #if ADDRESS_BOOK_PROTOTYPE
+                if !local, let access, input.path == "/api/offer" {
+                    guard let grant = await access.reserve(cookie: request.headers["cookie"]) else {
+                        return .error("Managed access expired.", status: 403)
+                    }
+                    let answer = try await handler(input)
+                    guard answer.status == 200 else {
+                        await access.expire(grant)
+                        return answer
+                    }
+                    guard let json = try? JSONSerialization.jsonObject(with: answer.body) as? [String: Any],
+                          let id = json["sessionID"] as? String,
+                          await access.bind(id, to: grant) else {
+                        return .error("Managed access expired.", status: 403)
+                    }
+                    return answer
+                }
+                #endif
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {
                 return .error("Request body too large.", status: 413)

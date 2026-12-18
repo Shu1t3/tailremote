@@ -1,0 +1,22 @@
+name: tailremote-server
+
+services:
+  server:
+    image: ${TAILREMOTE_IMAGE:-ghcr.io/shu1t3/tailremote-server:0.1.0}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      TAILREMOTE_SERVER_SECRET: ${TAILREMOTE_SERVER_SECRET:?Set TAILREMOTE_SERVER_SECRET in .env}
+      TAILREMOTE_ORIGIN: ${TAILREMOTE_ORIGIN:-}
+      TAILREMOTE_DATA_DIR: /data
+      TAILREMOTE_DISABLE_BOOK_CACHE: ${TAILREMOTE_DISABLE_BOOK_CACHE:-0}
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  data:

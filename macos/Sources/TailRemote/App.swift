@@ -1,3 +1,6 @@
+#if ADDRESS_BOOK
+import TailAddressBook
+#endif
 import AppKit
 import Carbon
 import Network
@@ -27,6 +30,9 @@ enum TailRemoteApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let host = HostController()
+    #if ADDRESS_BOOK
+    private lazy var registration = DeviceRegistration { [weak self] in self?.host.access?.url }
+    #endif
     private let updater: AppUpdater
     var statusItem: NSStatusItem!
 
@@ -99,8 +105,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let entry = host.transfer.download(for: token) else { return nil }
                     return (entry.url, entry.name)
                 }
+            },
+            closeManagedSession: { [host] id in
+                await host.media.close(sessionID: id)
             }
         )
+        #if ADDRESS_BOOK
+        if !uiTestMode { registration.start() }
+        #endif
+        #if ADDRESS_BOOK_PROTOTYPE
+        ManagedAddress.openFromArguments(CommandLine.arguments) { url, name in
+            openViewerURL(url, peerName: name) { _ in }
+        }
+        #endif
         host.onDirectConfigChanged = { [server] config, done in
             guard let server else { done(nil); return }
             Task {
@@ -205,6 +222,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        #if ADDRESS_BOOK
+        registration.stop()
+        #endif
         tailnetRecovery.stop()
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()
@@ -311,6 +331,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.open"), action: #selector(openMainWindow), keyEquivalent: ",").target = self
+        #if ADDRESS_BOOK
+        registration.addMenuItem(to: menu)
+        #endif
         if host.networkError != nil {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }

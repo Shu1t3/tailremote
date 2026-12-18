@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Адресная книга · TailRemote</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <noscript>Для работы адресной книги включите JavaScript.</noscript>
+  <main id="login" hidden>
+    <div class="welcome">
+      <div class="scene">
+        <img src="/devices.svg" width="330" alt="">
+        <div>Адресная книга</div>
+        <p>Все ваши компьютеры в одном месте</p>
+      </div>
+      <form id="auth">
+        <div class="brand"><img src="/icon.svg" width="36" alt="">TailRemote</div>
+        <h1>Вход в книгу</h1>
+        <p class="serverName"></p>
+        <label for="secret">Пароль или PIN сервера</label>
+        <div class="field"><input id="secret" type="password" required autocomplete="current-password" maxlength="1024"><button id="reveal" type="button" class="icon"></button></div>
+        <p role="alert" class="error"></p>
+        <button class="primary">Войти</button>
+      </form>
+    </div>
+  </main>
+
+  <div id="shell" hidden>
+    <button id="shade" aria-label="Закрыть панель"></button>
+    <aside id="sidebar">
+      <div class="brand"><img src="/icon.svg" width="34" alt="">TailRemote</div>
+      <nav aria-label="Разделы" id="sections"></nav>
+      <div class="subhead">Папки<button id="newFolder" class="icon" aria-label="Новая папка"></button></div>
+      <nav aria-label="Папки" id="tree"></nav>
+      <div class="account">
+        <div><small>Сервер</small><strong class="serverName"></strong></div>
+        <button id="logout" class="icon" aria-label="Выйти"></button>
+      </div>
+    </aside>
+    <main id="work">
+      <header>
+        <button class="icon" id="menu" aria-label="Меню"></button>
+        <div id="path"></div>
+        <button id="sync" aria-label="Обновить книгу"></button>
+      </header>
+      <div class="content">
+        <div id="offline" role="status" hidden></div>
+        <div class="heading">
+          <h1 id="title"></h1><span id="count"></span>
+          <button id="folderEdit" class="icon" aria-label="Изменить папку"></button>
+          <button id="newEntry" class="primary"></button>
+        </div>
+        <div class="tools">
+          <div class="field" id="searchBox"><input id="query" type="search" aria-label="Поиск" placeholder="Имя, адрес или тег"></div>
+          <div class="switch">
+            <button id="grid" class="icon" aria-label="Карточки"></button>
+            <button id="list" class="icon" aria-label="Список"></button>
+          </div>
+        </div>
+        <div id="results"></div>
+      </div>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="modalTitle"></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

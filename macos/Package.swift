@@ -82,6 +82,16 @@ let mbedtlsSSLLib = dtlsServerOnly
     ? "\(mbedtlsPrefix)/lib/libmbedtls_srv.a"
     : "\(mbedtlsPrefix)/lib/libmbedtls.a"
 
+var hostDependencies: [Target.Dependency] = ["CTailRTC", "VirtualDisplay"]
+var addressBookSettings: [SwiftSetting] = []
+if ProcessInfo.processInfo.environment["TAILREMOTE_ADDRESS_BOOK"] == "1" {
+    packageDeps.append(.package(name: "TailAddressBook", path: "../plugins/address-book/macos/HostPlugin"))
+    let plugin = Target.Dependency.product(name: "TailAddressBook", package: "TailAddressBook")
+    hostDependencies.append(plugin)
+    addressBookSettings.append(.define("ADDRESS_BOOK"))
+    addressBookSettings.append(.define("ADDRESS_BOOK_PROTOTYPE", .when(configuration: .debug)))
+}
+
 packageTargets.append(contentsOf: [
     .target(
         name: "CTailRTC",
@@ -99,7 +109,7 @@ packageTargets.append(contentsOf: [
         ]
     ),
     .target(name: "VirtualDisplay", linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
-    .executableTarget(name: "TailRemote", dependencies: ["CTailRTC", "VirtualDisplay"]),
+    .executableTarget(name: "TailRemote", dependencies: hostDependencies, swiftSettings: addressBookSettings),
     .testTarget(name: "HostHTTPServerTests", dependencies: ["TailRemote"])
 ])
 

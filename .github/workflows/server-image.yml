@@ -1,0 +1,79 @@
+name: Server image
+
+on:
+  pull_request:
+    paths:
+      - plugins/address-book/server/**
+      - plugins/address-book/deploy/**
+      - .github/workflows/server-image.yml
+  push:
+    tags: ['server-v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/shu1t3/tailremote-server
+  DEPLOY: plugins/address-book/deploy
+  SERVER: plugins/address-book/server
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: plugins/address-book/server/go.mod
+          cache-dependency-path: plugins/address-book/server/go.sum
+      - name: Check server
+        working-directory: plugins/address-book/server
+        run: |
+          go vet ./...
+          go test -race ./...
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate Compose and test native image
+        run: |
+          TAILREMOTE_SERVER_SECRET=123456 docker compose -f "$DEPLOY/compose.yaml" config --quiet
+          docker buildx build --load -t tailremote-server:test -f "$DEPLOY/Dockerfile" "$SERVER"
+          "$DEPLOY/smoke.sh" tailremote-server:test
+      - name: Cross-build ARM image
+        run: docker buildx build --platform linux/arm64 --output type=cacheonly -f "$DEPLOY/Dockerfile" "$SERVER"
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.repository == 'Shu1t3/tailremote' && startsWith(github.ref, 'refs/tags/server-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish and test immutable digest
+        run: |
+          version="${GITHUB_REF_NAME#server-v}"
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            -t "$IMAGE:$version" -t "$IMAGE:sha-$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --metadata-file metadata.json -f "$DEPLOY/Dockerfile" "$SERVER"
+          digest=$(jq -er '."containerimage.digest"' metadata.json)
+          docker pull "$IMAGE@$digest"
+          "$DEPLOY/smoke.sh" "$IMAGE@$digest"
+          printf '%s@%s\n' "$IMAGE" "$digest" > server-image.txt
+          cat server-image.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach digest to server release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" server-image.txt --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" server-image.txt --verify-tag --latest=false \
+              --title "$GITHUB_REF_NAME" --notes-file server-image.txt
+          fi

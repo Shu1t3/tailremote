@@ -1,0 +1,796 @@
+openapi: 3.1.0
+info:
+  title: Сервер адресной книги TailRemote
+  version: 1.2.0
+  description: |
+    Клиенты используют HTTPS. Секрет передаётся только в теле запроса входа или регистрации.
+    POST для устройств подписывается Ed25519. Подписываются метод POST, путь,
+    X-Device-Time и X-Device-Nonce в UTF-8, после каждого поля один LF,
+    затем исходные байты JSON. Подпись и открытый ключ используют стандартный Base64.
+    Допуск времени 120 секунд. При повторе операции требуется новый nonce.
+    Для неизвестного пути сервер возвращает 404, для неподдерживаемого метода 405.
+    В обоих случаях тело соответствует схеме Error.
+security:
+  - session: []
+paths:
+  /readyz:
+    get:
+      operationId: readiness
+      summary: Проверить готовность сервера и базы данных
+      security: []
+      responses:
+        '200':
+          description: Сервер готов
+          headers:
+            X-Request-ID: { $ref: '#/components/headers/RequestID' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready]
+                properties:
+                  ready: { type: boolean, const: true }
+        '400': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/auth:
+    post:
+      operationId: login
+      summary: Войти по общему паролю или PIN сервера
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Размер JSON не более 8192 байт.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [secret]
+              properties:
+                secret:
+                  type: string
+                  minLength: 1
+                  writeOnly: true
+                  description: PIN передаётся строкой с сохранением начальных нулей.
+      responses:
+        '200':
+          description: Создан сеанс на 86400 секунд
+          headers:
+            X-Book-Cache-Seconds: { $ref: '#/components/headers/CacheSeconds' }
+            X-Request-ID: { $ref: '#/components/headers/RequestID' }
+            Set-Cookie:
+              required: true
+              description: Cookie __Host-tr-session с атрибутами Secure, HttpOnly, SameSite=Strict и Path=/.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '429':
+          description: Превышено допустимое число попыток входа
+          headers:
+            X-Request-ID: { $ref: '#/components/headers/RequestID' }
+            Retry-After:
+              required: true
+              description: Число секунд до следующей попытки
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/sessions/current:
+    get:
+      operationId: currentSession
+      summary: Получить сведения о текущем сеансе
+      responses:
+        '200':
+          description: Сеанс действителен
+          headers:
+            X-Book-Cache-Seconds: { $ref: '#/components/headers/CacheSeconds' }
+            X-Request-ID: { $ref: '#/components/headers/RequestID' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: logout
+      summary: Завершить текущий сеанс
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '204': { $ref: '#/components/responses/LoggedOut' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/sessions:
+    delete:
+      operationId: revokeAllSessions
+      summary: Завершить все сеансы общей книги, включая текущий
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '204': { $ref: '#/components/responses/LoggedOut' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/audit:
+    get:
+      operationId: listAuditEvents
+      summary: Получить журнал событий в порядке убывания ID
+      parameters:
+        - name: before
+          in: query
+          description: Вернуть события с ID строго меньше указанного.
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: kind
+          in: query
+          description: Фильтр по типу события, не более 64 байт в UTF-8.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Страница журнала
+          headers:
+            X-Request-ID: { $ref: '#/components/headers/RequestID' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditEvent' }
+                  nextBefore:
+                    description: Значение before для следующей страницы, если она есть.
+                    type: integer
+                    format: int64
+                    minimum: 1
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/devices:
+    get:
+      summary: Реестр устройств для участника книги
+      responses:
+        '200':
+          description: Статусы на момент запроса
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices:
+                    type: array
+                    items: { $ref: '#/components/schemas/Device' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    post:
+      summary: Регистрация или повтор с тем же ключом
+      security:
+        - deviceSignature: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/DeviceTime'
+        - $ref: '#/components/parameters/DeviceNonce'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Enrollment' }
+      responses:
+        '200': { $ref: '#/components/responses/Device' }
+        '201': { $ref: '#/components/responses/Device' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/devices/{id}/heartbeat:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      summary: Обновить статус и предложить смену адреса
+      security:
+        - deviceSignature: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/DeviceTime'
+        - $ref: '#/components/parameters/DeviceNonce'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceReport' }
+      responses:
+        '200': { $ref: '#/components/responses/Device' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/devices/{id}/pin:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      summary: Назначить или изменить PIN клиента
+      security:
+        - deviceSignature: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/DeviceTime'
+        - $ref: '#/components/parameters/DeviceNonce'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PinChange' }
+      responses:
+        '200': { $ref: '#/components/responses/Device' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/devices/{id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      summary: Отозвать собственный ключ
+      security:
+        - deviceSignature: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/DeviceTime'
+        - $ref: '#/components/parameters/DeviceNonce'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200': { $ref: '#/components/responses/Device' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/snapshot:
+    get:
+      operationId: snapshot
+      summary: Получить папки и закладки на момент выдачи курсора
+      responses:
+        '200':
+          description: Согласованный снимок общей книги
+          headers:
+            X-Request-ID: { $ref: '#/components/headers/RequestID' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Snapshot' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/changes:
+    get:
+      operationId: changes
+      summary: Получить изменения книги после курсора
+      description: |
+        Начните с курсора снимка. После применения страницы передайте её cursor
+        в следующий запрос. При more=true следующая страница уже доступна.
+        Страница содержит до 250 изменений. Хранятся до 10 000 последних событий.
+        При ответе 410 сбросьте локальную
+        копию и запросите новый снимок.
+      parameters:
+        - name: after
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Cursor' }
+      responses:
+        '200':
+          description: Изменённые объекты и идентификаторы удалённых объектов
+          headers:
+            X-Request-ID: { $ref: '#/components/headers/RequestID' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Changes' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '410':
+          description: Курсор устарел или опережает текущий курсор сервера
+          headers:
+            X-Request-ID: { $ref: '#/components/headers/RequestID' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/folders:
+    post:
+      operationId: createFolder
+      summary: Создать папку
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        description: Размер JSON не более 32768 байт. При замене пропущенные необязательные поля получают значения по умолчанию.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FolderInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Folder' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/folders/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      operationId: getFolder
+      summary: Получить папку
+      responses:
+        '200': { $ref: '#/components/responses/Folder' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: replaceFolder
+      summary: Обновить или переместить папку
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        description: Размер JSON не более 32768 байт. При замене пропущенные необязательные поля получают значения по умолчанию.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FolderInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Folder' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/FolderConflict' }
+        '415': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteFolder
+      summary: Удалить папку
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/IfMatch'
+        - name: moveTo
+          in: query
+          allowEmptyValue: true
+          description: |
+            Перенести содержимое в указанную папку перед удалением. Пустое значение
+            moveTo= обозначает корень. Без параметра можно удалить только пустую папку.
+            При попытке переноса в саму папку или в её поддерево сервер вернёт 409.
+          schema: { type: string }
+      responses:
+        '204': { $ref: '#/components/responses/Deleted' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/FolderConflict' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/entries:
+    post:
+      operationId: createEntry
+      summary: Создать закладку
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        description: Размер JSON не более 32768 байт. При замене пропущенные необязательные поля получают значения по умолчанию.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EntryInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Entry' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /api/v1/entries/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      operationId: getEntry
+      summary: Получить закладку
+      responses:
+        '200': { $ref: '#/components/responses/Entry' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: replaceEntry
+      summary: Обновить или переместить закладку
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        description: Размер JSON не более 32768 байт. При замене пропущенные необязательные поля получают значения по умолчанию.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EntryInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Entry' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/EntryConflict' }
+        '415': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteEntry
+      summary: Удалить закладку
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': { $ref: '#/components/responses/Deleted' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/EntryConflict' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+components:
+  securitySchemes:
+    deviceSignature:
+      type: apiKey
+      in: header
+      name: X-Device-Signature
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-tr-session
+  parameters:
+    DeviceTime:
+      name: X-Device-Time
+      in: header
+      required: true
+      schema: { $ref: '#/components/schemas/UnixTime' }
+    DeviceNonce:
+      name: X-Device-Nonce
+      in: header
+      required: true
+      schema: { type: string, pattern: '^[a-zA-Z0-9_-]{16,128}$' }
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: Ключ до 128 байт для повторного создания в рамках сеанса. Пока объект существует, повтор с теми же данными вернёт текущую версию, с другими данными вернёт 409.
+      schema: { type: string, minLength: 1 }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Версия редактируемого объекта в двойных кавычках. Без заголовка сервер вернёт 428.
+      schema: { $ref: '#/components/schemas/QuotedVersion' }
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      description: Публичный HTTPS-адрес сервера со схемой, хостом и нестандартным портом, без пути.
+      schema: { type: string, format: uri, pattern: '^https://' }
+  headers:
+    CacheSeconds:
+      description: Срок локального чтения книги в секундах. Ноль запрещает кеширование.
+      schema: { type: integer, enum: [0, 86400] }
+    ETag:
+      description: Версия объекта для заголовка If-Match.
+      schema: { $ref: '#/components/schemas/QuotedVersion' }
+    RequestID:
+      required: true
+      description: Идентификатор запроса
+      schema: { type: string }
+  responses:
+    Device:
+      description: Текущее состояние регистрации
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Device' }
+    Folder:
+      description: Папка с текущей версией
+      headers:
+        X-Request-ID: { $ref: '#/components/headers/RequestID' }
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Folder' }
+    FolderConflict:
+      description: Версия изменилась. Сравните с текущей редакцией перед повторным сохранением.
+      headers:
+        X-Request-ID: { $ref: '#/components/headers/RequestID' }
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - type: object
+                required: [current]
+                properties:
+                  code: { const: version_conflict }
+                  current: { $ref: '#/components/schemas/Folder' }
+    Entry:
+      description: Закладка с текущей версией
+      headers:
+        X-Request-ID: { $ref: '#/components/headers/RequestID' }
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Entry' }
+    EntryConflict:
+      description: Версия изменилась. Сравните с текущей редакцией перед повторным сохранением.
+      headers:
+        X-Request-ID: { $ref: '#/components/headers/RequestID' }
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - type: object
+                required: [current]
+                properties:
+                  code: { const: version_conflict }
+                  current: { $ref: '#/components/schemas/Entry' }
+    Deleted:
+      description: Объект удалён
+      headers:
+        X-Request-ID: { $ref: '#/components/headers/RequestID' }
+    LoggedOut:
+      description: Сеанс завершён
+      headers:
+        X-Request-ID: { $ref: '#/components/headers/RequestID' }
+        Set-Cookie:
+          description: Удаление cookie текущего сеанса
+          schema: { type: string }
+    Error:
+      description: Запрос отклонён или сервис недоступен
+      headers:
+        X-Request-ID: { $ref: '#/components/headers/RequestID' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    DeviceFields:
+      type: object
+      required: [host, port, version]
+      properties:
+        host: { type: string, description: DNS-имя Tailscale с суффиксом .ts.net }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        version: { type: string, minLength: 1, maxLength: 80 }
+    DeviceReport:
+      allOf:
+        - $ref: '#/components/schemas/DeviceFields'
+      unevaluatedProperties: false
+    Enrollment:
+      allOf:
+        - $ref: '#/components/schemas/DeviceFields'
+      type: object
+      unevaluatedProperties: false
+      required: [name, platform, publicKey, secret]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        platform: { const: macos }
+        publicKey: { type: string, contentEncoding: base64 }
+        secret: { type: string, writeOnly: true }
+    Pin:
+      type: string
+      pattern: '^[0-9]{6}$'
+      writeOnly: true
+    PinChange:
+      type: object
+      description: Оба поля должны совпадать. При смене нужен currentPin.
+      additionalProperties: false
+      required: [pin, confirmation]
+      properties:
+        pin: { $ref: '#/components/schemas/Pin' }
+        confirmation: { $ref: '#/components/schemas/Pin' }
+        currentPin: { $ref: '#/components/schemas/Pin' }
+    Device:
+      allOf:
+        - $ref: '#/components/schemas/DeviceFields'
+      type: object
+      required: [id, name, platform, online, lastSeen, pinSet, revoked]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        platform: { type: string }
+        online: { type: boolean }
+        lastSeen: { $ref: '#/components/schemas/UnixTime' }
+        pinSet: { type: boolean }
+        revoked: { type: boolean }
+        pendingHost: { type: string }
+        pendingPort: { type: integer }
+    Cursor:
+      type: integer
+      format: int64
+      minimum: 0
+    QuotedVersion:
+      type: string
+      pattern: '^"[1-9][0-9]*"$'
+      examples: ['"3"']
+    Identity:
+      type: object
+      required: [id, version]
+      properties:
+        id: { type: string, minLength: 1 }
+        version: { type: integer, format: int64, minimum: 1 }
+    FolderRef:
+      type: string
+      default: ''
+      description: Идентификатор папки или пустая строка для корня книги.
+    Name:
+      type: string
+      minLength: 1
+      maxLength: 100
+    FolderFields:
+      type: object
+      required: [name]
+      properties:
+        name: { $ref: '#/components/schemas/Name' }
+        parentId: { $ref: '#/components/schemas/FolderRef' }
+    FolderInput:
+      allOf:
+        - $ref: '#/components/schemas/FolderFields'
+      unevaluatedProperties: false
+      examples:
+        - { name: Офис, parentId: '' }
+    Folder:
+      type: object
+      required: [parentId]
+      allOf:
+        - $ref: '#/components/schemas/Identity'
+        - $ref: '#/components/schemas/FolderFields'
+    EntryFields:
+      type: object
+      required: [name, scheme, host, port]
+      properties:
+        name: { $ref: '#/components/schemas/Name' }
+        folderId: { $ref: '#/components/schemas/FolderRef' }
+        deviceId:
+          type: string
+          description: Привязка при создании. Требует HTTPS и адрес устройства. При PUT сохраняется автоматически.
+        scheme: { type: string, enum: [http, https] }
+        host:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: Только DNS-имя или IP-адрес. Не передавайте URL, учётные данные, порт, путь, параметры или фрагмент.
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        tags:
+          type: array
+          maxItems: 20
+          default: []
+          items: { type: string, minLength: 1, maxLength: 32 }
+        note: { type: string, maxLength: 2000, default: '' }
+    EntryInput:
+      allOf:
+        - $ref: '#/components/schemas/EntryFields'
+      unevaluatedProperties: false
+      examples:
+        - name: Рабочий компьютер
+          folderId: ''
+          scheme: https
+          host: desktop.example.ts.net
+          port: 7443
+          tags: [Офис]
+          note: ''
+    Entry:
+      type: object
+      required: [folderId, tags, note]
+      allOf:
+        - $ref: '#/components/schemas/Identity'
+        - $ref: '#/components/schemas/EntryFields'
+    Snapshot:
+      type: object
+      required: [cursor, folders, entries]
+      properties:
+        cursor: { $ref: '#/components/schemas/Cursor' }
+        folders:
+          type: array
+          items: { $ref: '#/components/schemas/Folder' }
+        entries:
+          type: array
+          items: { $ref: '#/components/schemas/Entry' }
+    Changes:
+      allOf:
+        - $ref: '#/components/schemas/Snapshot'
+        - type: object
+          required: [deletedFolders, deletedEntries, more]
+          properties:
+            deletedFolders:
+              type: array
+              items: { type: string }
+            deletedEntries:
+              type: array
+              items: { type: string }
+            more:
+              type: boolean
+              description: Следующая страница изменений уже доступна.
+    UnixTime:
+      type: integer
+      format: int64
+      description: Время в секундах с начала эпохи Unix
+    Session:
+      type: object
+      required: [id, createdAt, expiresAt]
+      properties:
+        id:
+          type: string
+          description: Идентификатор сеанса для журнала. Для доступа нужна cookie.
+        createdAt: { $ref: '#/components/schemas/UnixTime' }
+        expiresAt: { $ref: '#/components/schemas/UnixTime' }
+    AuditEvent:
+      type: object
+      required: [id, kind, createdAt]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { type: string }
+        createdAt: { $ref: '#/components/schemas/UnixTime' }
+        sessionId: { type: string }
+        deviceId: { type: string }
+    Error:
+      type: object
+      required: [code, requestId]
+      properties:
+        code:
+          type: string
+          examples: [invalid_query, invalid_body, unauthorized, invalid_origin, not_found,
+                     method_not_allowed, json_required, rate_limited, unavailable]
+        requestId:
+          type: string
+          description: Значение заголовка X-Request-ID
