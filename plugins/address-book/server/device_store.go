@@ -71,7 +71,7 @@ func listDevices(ctx context.Context, db *sql.DB, now int64) ([]registeredDevice
 	return devices, rows.Err()
 }
 
-func deviceEvent(ctx context.Context, tx *sql.Tx, id, kind string, now int64) error {
+func deviceEvent(ctx context.Context, tx executor, id, kind string, now int64) error {
 	_, err := tx.ExecContext(ctx, "INSERT INTO audit_events(kind,created_at,device_id) VALUES(?,?,?)", kind, now, id)
 	return err
 }

@@ -18,29 +18,38 @@ struct DeviceKey: Codable {
         try DeviceAPI(origin: DeviceAPI.origin(origin), key: .init(rawRepresentation: rawKey))
     }
 
-    private static let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "com.reddawn.tailremote.address-book.device",
-        kSecAttrAccount as String: "primary"
-    ]
+    private static let storage = CredentialStore<DeviceKey>(service: "device", account: "primary")
+    static func load() throws -> DeviceKey? { try storage.load() }
+    func save() throws { try Self.storage.save(self) }
+    static func remove() throws { try storage.remove() }
+}
 
-    static func load() throws -> DeviceKey? {
+struct CredentialStore<Value: Codable> {
+    let service: String
+    let account: String
+    private var query: [String: Any] { [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "com.reddawn.tailremote.address-book." + service,
+        kSecAttrAccount as String: account
+    ] }
+
+    func load() throws -> Value? {
         var request = query
         request[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = item as? Data,
-              let value = try? JSONDecoder().decode(Self.self, from: data)
+              let value = try? JSONDecoder().decode(Value.self, from: data)
         else { throw DeviceError.keychain }
         return value
     }
 
-    func save() throws {
-        let attributes: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(self)]
-        var status = SecItemUpdate(Self.query as CFDictionary, attributes as CFDictionary)
+    func save(_ value: Value) throws {
+        let attributes: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(value)]
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
-            var insert = Self.query
+            var insert = query
             insert[kSecValueData as String] = attributes[kSecValueData as String]
             insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             status = SecItemAdd(insert as CFDictionary, nil)
@@ -48,7 +57,7 @@ struct DeviceKey: Codable {
         guard status == errSecSuccess else { throw DeviceError.keychain }
     }
 
-    static func remove() throws {
+    func remove() throws {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw DeviceError.keychain }
     }

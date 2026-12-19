@@ -178,6 +178,12 @@ static void drawControl(int id) {
             auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
             drawText(controls[FooterVersion].text, tf, pxf(6.0f), 0.0f, float(bw) - pxf(12.0f), float(bh), hot ? ink : muted);
         }
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    } else if (id == BookButton) {
+        if (hot || pressed)
+            fillRoundRect(0, 0, float(bw), float(bh), pxf(6), pressed ? tint : btnHover, line, 0, 0);
+        drawText(control.text, fmtMedium.Get(), pxf(6), 0, float(bw) - pxf(12), float(bh), accent);
+#endif
     } else if (id == Login || id == RemoteUnlock) {
         bool checked = id == Login ? model.login : model.remoteUnlock;
         float cbSize = pxf(15.0f);
@@ -563,6 +569,9 @@ void paint() {
             drawControl(id);
         rt->PopAxisAlignedClip();
         drawControl(PeersTitle);
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        drawControl(BookButton);
+#endif
         drawControl(EmptyLabel);
         for (int id = FirstPeer; id < int(controls.size()); ++id) drawControl(id);
         rt->SetTransform(D2D1::Matrix3x2F::Identity());

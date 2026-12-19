@@ -1,4 +1,7 @@
 #include "tr_panel_peer_actions.h"
+#ifdef TR_ADDRESS_BOOK
+#include "tr_book.h"
+#endif
 #include "host/tr_update.h"
 enum {
     TR_CLIP_OP_NONE = 0,
@@ -571,6 +574,17 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
     case TR_HIT_LAUNCH_LOGIN:
         action_toggle_launch_at_login(p);
         break;
+#ifdef TR_ADDRESS_BOOK
+    case TR_HIT_BOOK:
+        if (!p->cfg.fuzz_steps) tr_book_launch(NULL, NULL);
+        break;
+    case TR_HIT_BOOK_ADD:
+        if (!p->cfg.fuzz_steps && (size_t)hit.peer_index < p->state.peer_count) {
+            tr_panel_peer_t *peer = &p->state.peers[hit.peer_index];
+            if (*peer->url) tr_book_launch(peer->hostname, peer->url);
+        }
+        break;
+#endif
     case TR_HIT_PEER_NAME:
         action_peer_copy_url(p, hit.peer_index);
         break;

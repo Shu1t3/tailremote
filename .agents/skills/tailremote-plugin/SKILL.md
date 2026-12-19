@@ -17,3 +17,9 @@ description: Разработка и адаптация собственных �
 Для серверной части адресной книги выполни в `plugins/address-book/server` команды `go vet ./...` и `go test -race ./...`. При изменении поставки проверь конфигурацию Compose и запусти [контейнерный тест](../../../plugins/address-book/deploy/smoke.sh) с тегом собранного образа по [инструкции](../../../plugins/address-book/deploy/README.md). Используй временные тома, не меняй рабочий экземпляр.
 
 После изменений портала проверь синхронизацию в двух браузерных профилях, конфликт и автономное чтение через `TAILREMOTE_BROWSER_TEST=1 go test -count=1 -run TestPortalBrowser -v` из `plugins/address-book/server`. Зависимости и запуск с установленным Chrome описаны в [проверке портала](../../../plugins/address-book/README.md#проверка-портала).
+
+Для управляемого входа на macOS запусти `TAILREMOTE_CHROME_CHANNEL=chrome ./plugins/address-book/tests/viewer.sh`. Тест получает HTML из плагина Swift, имитирует HTTP-маршруты хоста и проверяет переход через настоящий портал Go. Отдельно проверяй WebRTC на двух компьютерах по [инструкции](../../../plugins/address-book/README.md#ручная-проверка-на-двух-компьютерах).
+
+Для общего клиента Windows и Linux выполни в `plugins/address-book/native` команды `go vet ./...` и `go test -race ./...`. Из `plugins/address-book/server` запусти `TAILREMOTE_NATIVE_TEST=1 go test -count=1 -race -run '^TestNativeClient$' .` для обмена через временный HTTPS-сервер.
+
+На Linux собери отдельные каталоги с `-DTAILREMOTE_ADDRESS_BOOK=OFF` и `ON`, выполни CTest для обоих. В изолированной среде с Python 3 и компилятором C из каталога сервера запусти `TRBOOK_LINUX_OFF=/tmp/off/tailremote TRBOOK_LINUX_ON=/tmp/on/tailremote go test -count=1 -run '^TestLinuxHost$' -v .`, подставив абсолютные пути к сборкам. Оставь библиотеку и утилиту рядом с хостом. Проверка использует тестовую замену Tailscale.

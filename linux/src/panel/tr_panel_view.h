@@ -207,6 +207,10 @@ typedef enum {
     TR_HIT_TAB_TAILSCALE,
     TR_HIT_TAB_DIRECT,
     TR_HIT_CLOSE_BTN,
+#ifdef TR_ADDRESS_BOOK
+    TR_HIT_BOOK,
+    TR_HIT_BOOK_ADD,
+#endif
     TR_HIT_COPY_BTN,
     TR_HIT_AI_FIX,
     TR_HIT_QR_BADGE,

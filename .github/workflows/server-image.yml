@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - plugins/address-book/server/**
+      - plugins/address-book/native/**
       - plugins/address-book/deploy/**
       - .github/workflows/server-image.yml
   push:
@@ -25,12 +26,22 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: plugins/address-book/server/go.mod
-          cache-dependency-path: plugins/address-book/server/go.sum
+          cache-dependency-path: |
+            plugins/address-book/server/go.sum
+            plugins/address-book/native/go.sum
       - name: Check server
         working-directory: plugins/address-book/server
         run: |
           go vet ./...
           go test -race ./...
+      - name: Check native book protocol against TLS server
+        working-directory: plugins/address-book/native
+        run: |
+          go vet ./...
+          go test -race ./...
+          go build -buildmode=c-shared -o "$RUNNER_TEMP/libtrbook.so" ./bridge
+          cd ../server
+          TAILREMOTE_NATIVE_TEST=1 go test -count=1 -race -run '^TestNativeClient$' .
       - uses: docker/setup-buildx-action@v3
       - name: Validate Compose and test native image
         run: |

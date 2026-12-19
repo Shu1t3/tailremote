@@ -1,6 +1,7 @@
 #include "tr_host_internal.h"
 #include "tr_settings.h"
 
+#include <sys/stat.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -500,6 +501,18 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     if (!host) return NULL;
 
     host->cfg = *cfg;
+    /* Management survives removal or failure of the optional plugin. */
+    char dir[PATH_MAX], marker[PATH_MAX];
+    struct stat st;
+    host->managed = true;
+    if (tr_settings_config_dir(dir, sizeof(dir)) && dir[0] == '/' &&
+        strlen(dir) + sizeof("/address-book-host/managed") <= sizeof(marker)) {
+        snprintf(marker, sizeof(marker), "%s/address-book-host/managed", dir);
+        host->managed = lstat(marker, &st) == 0 || errno != ENOENT;
+#ifdef TR_ADDRESS_BOOK
+        snprintf(host->book_dir, sizeof(host->book_dir), "%s/address-book-host", dir);
+#endif
+    }
     if (host->cfg.https_port == 0) host->cfg.https_port = TR_TS_DEFAULT_HTTPS_PORT;
     if (host->cfg.port == 0) host->cfg.port = 7442;
 
@@ -571,7 +584,15 @@ int tr_host_start(tr_host_t *host) {
         snprintf(host->hostname, sizeof(host->hostname), "%s", host->ts.hostname);
     }
 
-    if (tr_host_start_http(host) != 0) return -1;
+#ifdef TR_ADDRESS_BOOK
+    tr_book_host_start(host);
+#endif
+    if (tr_host_start_http(host) != 0) {
+#ifdef TR_ADDRESS_BOOK
+        tr_book_host_stop(host);
+#endif
+        return -1;
+    }
 
     uint16_t bound_port = tailhttp_port(host->http);
     if (host->cfg.direct_mode) {
@@ -645,6 +666,9 @@ void tr_host_stop(tr_host_t *host) {
         tailhttp_destroy(host->http);
         host->http = NULL;
     }
+#ifdef TR_ADDRESS_BOOK
+    tr_book_host_stop(host);
+#endif
     if (host->direct_http) {
         tailhttp_stop(host->direct_http);
         tailhttp_destroy(host->direct_http);

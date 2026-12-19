@@ -115,6 +115,9 @@ static void on_rtc_connected(void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
     if (!s || atomic_load(&s->tearing_down)) return;
     atomic_store(&s->connected, true);
+#ifdef TR_ADDRESS_BOOK
+    if (s->managed) tr_book_ok("connected", s->id, NULL);
+#endif
     atomic_store(&s->disconnected_ms, 0);
     atomic_store(&s->force_idr, true);
     pthread_mutex_lock(&s->media_mu);
@@ -329,6 +332,9 @@ void tr_host_start_audio(tr_session_t *s) {
 
 void tr_host_teardown_session_resources(tr_session_t *s) {
     if (!s) return;
+#ifdef TR_ADDRESS_BOOK
+    if (s->managed) tr_book_ok("ended", s->id, NULL);
+#endif
     atomic_store(&s->tearing_down, true);
     atomic_store(&s->connected, false);
     if (s->audio) {

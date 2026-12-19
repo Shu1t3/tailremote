@@ -142,7 +142,7 @@ static bool is_desktop_peer_os(const char *os) {
 }
 
 void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
-                          bool is_direct_req, uint64_t offer_direct_gen) {
+                          bool is_direct_req, uint64_t offer_direct_gen, char *reservation) {
     if (!is_direct_req && !host->cfg.allow_local_offer && tr_host_is_local_request(host, req, is_direct_req)) {
         tailhttp_send_error(conn, 403, "Open TailRemote from another tailnet device", NULL, false);
         return;
@@ -177,7 +177,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     }
     bool want_audio = tr_jv_bool(tr_jv_get(body, "audio"), false);
     bool show_cursor = tr_jv_bool(tr_jv_get(body, "showCursor"), false);
-    bool switch_direction = tr_jv_bool(tr_jv_get(body, "switchDirection"), false);
+    bool switch_direction = !reservation && tr_jv_bool(tr_jv_get(body, "switchDirection"), false);
     const char *codec_req = tr_jv_str(tr_jv_get(body, "codec"), "");
     const char *pref_codec = tr_jv_str(tr_jv_get(body, "preferredCodec"), "");
     int hevc_level = 0;
@@ -330,6 +330,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         return;
     }
     s->in_use = true;
+    s->managed = reservation != NULL;
     tr_host_generate_random_hex(s->id, 16);
     snprintf(s->owner, sizeof(s->owner), "%s", owner);
     snprintf(s->display_id, sizeof(s->display_id), "%s", display_id);
@@ -432,6 +433,18 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
          host->direct_auth_gen != offer_direct_gen)) {
         direct_revoked = true;
     }
+#ifdef TR_ADDRESS_BOOK
+    if (reservation && !stopping_now && !offer_invalidated) {
+        /* Serialize binding and publication with the expiry worker. */
+        if (!tr_book_ok("bind", reservation, s->id)) {
+            pthread_mutex_unlock(&host->mu);
+            tr_host_teardown_session_resources(s);
+            tailhttp_send_error(conn, 403, "Managed access expired.", NULL, false);
+            return;
+        }
+        *reservation = 0;
+    }
+#endif
     if (!stopping_now && !direct_revoked && !offer_invalidated) {
         for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
             if (!host->sessions[i]) {

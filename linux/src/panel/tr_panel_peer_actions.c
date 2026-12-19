@@ -39,7 +39,7 @@ static bool has_flatpak_app_cb(const char *app_id, void *ctx) {
     return tr_panel_flatpak_app_installed(app_id);
 }
 
-static void launch_peer_url(const char *url) {
+void tr_panel_launch_peer_url(const char *url) {
     if (!is_valid_http_url(url)) return;
     char url_buf[300];
     snprintf(url_buf, sizeof(url_buf), "%s", url);
@@ -245,7 +245,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
     if (peer->online && peer->url[0]) {
         if (now < peer->connecting_until_ms) return;
         peer->connecting_until_ms = now + 2200;
-        launch_peer_url(peer->url);
+        tr_panel_launch_peer_url(peer->url);
         p->dirty = true;
     } else if (!peer->online && peer->can_wake) {
         if (now < peer->waking_until_ms || p->wake_thread_active) return;

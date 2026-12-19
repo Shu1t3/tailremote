@@ -31,7 +31,12 @@ enum TailRemoteApp {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let host = HostController()
     #if ADDRESS_BOOK
-    private lazy var registration = DeviceRegistration { [weak self] in self?.host.access?.url }
+    private lazy var registration = DeviceRegistration(
+        marker: SettingsStore.defaultURL.appendingPathExtension("managed"),
+        shutdown: { [weak self] in await self?.server.stop() },
+        invalidate: { [weak self] in await self?.server.invalidateAccess() },
+        address: { [weak self] in self?.host.access?.url }
+    )
     #endif
     private let updater: AppUpdater
     var statusItem: NSStatusItem!
@@ -111,9 +116,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         )
         #if ADDRESS_BOOK
-        if !uiTestMode { registration.start() }
+        if !uiTestMode {
+            host.media.onSessionConnected = { [weak server] id in Task { await server?.mediaConnected(id) } }
+            host.media.onSessionEnded = { [weak server] id in Task { await server?.mediaEnded(id) } }
+            registration.start()
+        }
         #endif
-        #if ADDRESS_BOOK_PROTOTYPE
+        #if ADDRESS_BOOK && DEBUG
         ManagedAddress.openFromArguments(CommandLine.arguments) { url, name in
             openViewerURL(url, peerName: name) { _ in }
         }
@@ -648,6 +657,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 },
                 readRecent: { [weak self] in self?.recent ?? [:] }
             )
+            #if ADDRESS_BOOK
+            model.openBookEntry = { [weak self] url, name in
+                self?.openViewerURL(url, peerName: name) { _ in }
+            }
+            #endif
             model.connectingPeerIDs = openingPeerIDs
             hubModel = model
             mainWindow = MainWindowController(model: model)

@@ -495,6 +495,13 @@ void activate(int id) {
         return;
     }
     switch (id) {
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    case BookButton: {
+        extern void showBook();
+        showBook();
+        return;
+    }
+#endif
     case RemoteUnlock: {
         bool enable = !model.remoteUnlock;
         serviceBusy = true;

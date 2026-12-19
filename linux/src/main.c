@@ -65,6 +65,9 @@ static void print_help(void) {
         "Usage:\n"
         "  tailremote                  Open the native Wayland Hub UI (or 'up' when headless)\n"
         "  tailremote panel [options]  Open the native Wayland / Omarchy Hub UI\n"
+#ifdef TR_ADDRESS_BOOK
+        "  tailremote book             Open the native address book\n"
+#endif
         "  tailremote up [options]     Start the TailRemote host server\n"
         "  tailremote status           Show Tailscale, display, encoder, and Omarchy status\n"
         "  tailremote --version, -v    Print version\n"
@@ -684,7 +687,14 @@ static int cmd_panel(int argc, char **argv) {
     return tr_panel_run(&cfg);
 }
 
+#ifdef TR_ADDRESS_BOOK
+#include "tr_book.h"
+#endif
+
 int main(int argc, char **argv) {
+#ifdef TR_ADDRESS_BOOK
+    if (argc >= 2 && !strcmp(argv[1], "book")) return tr_book_panel(argc, argv);
+#endif
     if (argc < 2) {
         const char *wl = getenv("WAYLAND_DISPLAY");
         if (wl && wl[0] != '\0') {

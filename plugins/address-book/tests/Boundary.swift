@@ -1,6 +1,6 @@
 import Foundation
 import Darwin
-#if ADDRESS_BOOK_PROTOTYPE
+#if ADDRESS_BOOK
 import TailAddressBook
 #endif
 
@@ -42,7 +42,7 @@ struct Boundary {
     }
 
     static func main() async throws {
-        #if ADDRESS_BOOK_PROTOTYPE
+        #if ADDRESS_BOOK
         check(CommandLine.arguments.last, "1")
         var opened: URL?
         ManagedAddress.openFromArguments(["app", "--open-managed", "https://host.example.ts.net:7443"]) { url, name in
@@ -54,20 +54,6 @@ struct Boundary {
                     "https://host.example.ts.net/t/x", "https://host.example.ts.net.invalid"] {
             require(ManagedAddress(url) == nil)
         }
-        let expired = Closed()
-        let access = PrototypeAccess { _ in await expired.record() }
-        let cookie = await access.approve(for: .milliseconds(100))
-        let grant = await access.reserve(cookie: cookie)!
-        require(await access.reserve(cookie: cookie) == nil)
-        require(await access.bind("timeout", to: grant))
-        try await Task.sleep(for: .milliseconds(250))
-        check(await expired.count, 1)
-        require(await access.authorize(cookie: cookie, method: "GET", path: "/api/status") == false)
-        let next = await access.approve()
-        let pending = await access.reserve(cookie: next)!
-        await access.revoke()
-        require(await access.bind("late", to: pending) == false)
-        check(await expired.count, 2)
         #else
         check(CommandLine.arguments.last, "0")
         #endif
@@ -102,7 +88,7 @@ struct Boundary {
             _ = await task?.result
             let instance = HostHTTPServer(webRoot: root.appendingPathComponent("Web"), port: 0,
                 handler: { request in
-                    try .json(["path": request.path, "sessionID": "mine"])
+                    try .json(["name":"Test", "sessions":[["id":"others"]], "lan":["private"], "sessionID":"mine"])
                 }, createUpload: { _, _, _, _, _, _ in
                     throw PlatformError("Unexpected upload", status: 500)
                 }, downloadLookup: { _ in nil }, managementMarker: marker,
@@ -110,6 +96,22 @@ struct Boundary {
                     check(id, "mine")
                     await closed.record()
                 })
+            #if ADDRESS_BOOK
+            await instance.installTestAccess(ManagedAccess(testPortal: "https://book.example.ts.net", post: { action, _ in
+                let expires = Int(Date().timeIntervalSince1970) + 120
+                switch action {
+                case "access-requests":
+                    return (200, Data(#"{"id":"test","expiresAt":\#(expires)}"#.utf8))
+                case "redeem", "renew":
+                    return (200, Data(#"{"leaseId":"active","expiresAt":\#(expires)}"#.utf8))
+                case "started", "end": return (200, Data("{}".utf8))
+                default: preconditionFailure("unexpected action")
+                }
+            }, close: { id in
+                check(id, "mine")
+                await closed.record()
+            }))
+            #endif
             server = instance
             task = Task { try await instance.run() }
             try await instance.waitUntilListening()
@@ -141,36 +143,53 @@ struct Boundary {
             check(response.headers["set-cookie"], nil)
         }
 
-        let approval = "/api/prototype/approve"
-        let body = Data("ticket=\(code)".utf8)
+        let begin = "/api/managed/begin"
+        let poll = "/api/managed/poll"
         var invalidOrigin = remote
         invalidOrigin["origin"] = "https://another.example.ts.net"
-        check(try request(approval, method: "POST", headers: invalidOrigin, body: body).status, 403)
-        check(try request(approval, method: "POST", headers: remote, body: Data("ticket=invalid".utf8)).status, 403)
+        check(try request(begin, method: "POST", headers: invalidOrigin).status, 403)
+        check(try request("/api/prototype/approve", method: "POST", headers: remote, body: Data("ticket=\(code)".utf8)).status, 403)
         require(FileManager.default.fileExists(atPath: ticket.path))
-        let login = try request(approval, method: "POST", headers: remote, body: body)
-        #if ADDRESS_BOOK_PROTOTYPE
-        check(login.status, 302)
-        let browserCookie = login.headers["set-cookie"]!.components(separatedBy: ";")[0]
+        let login = try request(begin, method: "POST", headers: remote)
+        #if ADDRESS_BOOK
+        check(login.status, 200)
+        require(String(decoding: login.body, as: UTF8.self).contains("#access=test"))
+        let setCookie = login.headers["set-cookie"]!
+        require(setCookie.contains("HttpOnly") && setCookie.contains("Secure") && setCookie.contains("SameSite=Strict"))
         var browser = remote
-        browser["cookie"] = browserCookie
-        require(false == FileManager.default.fileExists(atPath: ticket.path))
-        check(try request(approval, method: "POST", headers: remote, body: body).status, 403)
-        require(String(decoding: try request(headers: browser).body, as: UTF8.self).contains("__trInitialStatus"))
-        check(try request("/api/status", headers: browser).status, 200)
+        browser["cookie"] = setCookie.components(separatedBy: ";")[0]
+        check(try request("/api/status", headers: browser).status, 403)
+        check(try request(poll, method:"POST", headers:remote).status, 403)
+        check(try request(poll, method:"POST", headers:browser).status, 200)
+        let page = String(decoding: try request(headers: browser).body, as: UTF8.self)
+        require(page.contains("/api/managed/current") && !page.contains("__trInitialStatus"))
+        let status = try request("/api/status", headers: browser)
+        check(status.status, 200)
+        let payload = String(decoding: status.body, as: UTF8.self)
+        require(payload.contains("Test") && !payload.contains("others") && !payload.contains("private"))
         check(try request("/api/status", headers: remote).status, 403)
-        check(try request("/api/update/install", method: "POST", headers: browser).status, 403)
-        check(try request("/api/offer", method: "POST", headers: browser).status, 200)
-        check(try request("/api/offer", method: "POST", headers: browser).status, 403)
+        for path in ["/api/update/install", "/api/files/upload", "/api/wake", "/api/direct", "/api/control-state", "/api/displays"] {
+            check(try request(path, method: "POST", headers: browser).status, 403)
+        }
+        check(try request("/api/files/download", headers: browser).status, 403)
+        check(try request("/api/offer", method:"POST", headers:browser, body:Data(#"{"switchDirection":true}"#.utf8)).status, 403)
+        check(try request("/api/offer", method:"POST", headers:browser, body:Data("{}".utf8)).status, 200)
+        check(try request("/api/offer", method:"POST", headers:browser, body:Data("{}".utf8)).status, 403)
         check(try request("/api/sessions/other/stats", headers: browser).status, 403)
         check(try request("/api/sessions/mine/stats", headers: browser).status, 200)
+        check(try request("/api/sessions/mine", method:"DELETE", headers:remote).status, 403)
+        await server.mediaConnected("mine")
+        await server.setRemoteURL(nil)
+        check(await closed.count, 1)
+        await server.setRemoteURL(URL(string: "https://host.example.ts.net:7443"))
+        check(try request("/api/managed/current", headers:browser).status, 403)
         #else
         check(login.status, 403)
         #endif
 
         try FileManager.default.removeItem(at: marker)
         try await restart()
-        #if ADDRESS_BOOK_PROTOTYPE
+        #if ADDRESS_BOOK
         check(await closed.count, 1)
         #else
         check(await closed.count, 0)

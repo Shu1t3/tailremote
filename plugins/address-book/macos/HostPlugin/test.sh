@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-swiftc -parse-as-library Sources/TailAddressBook/*.swift Checks/DeviceCheck.swift -o "$tmp/device-check"
+swiftc -D DEBUG -parse-as-library Sources/TailAddressBook/*.swift Checks/*.swift -o "$tmp/device-check"
 mkdir "$tmp/server"
 cp -R ../../server/{*.go,go.mod,go.sum,portal} "$tmp/server/"
 cp Checks/swift_test.go "$tmp/server/"

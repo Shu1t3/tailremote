@@ -16,6 +16,7 @@ typedef struct {
 typedef bool (*tr_panel_find_bin_fn)(const char *cmd, void *ctx);
 typedef bool (*tr_panel_has_flatpak_fn)(const char *app_id, void *ctx);
 
+void tr_panel_launch_peer_url(const char *url);
 bool tr_panel_flatpak_app_installed(const char *app_id);
 
 tr_panel_browser_choice_t tr_panel_select_app_mode_browser(

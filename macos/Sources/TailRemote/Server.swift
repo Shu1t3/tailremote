@@ -1,4 +1,4 @@
-#if ADDRESS_BOOK_PROTOTYPE
+#if ADDRESS_BOOK
 import TailAddressBook
 #endif
 import CoreGraphics
@@ -94,9 +94,15 @@ actor HostHTTPServer {
 
     // Independent of the optional plugin. Missing plugin must not unlock managed hosts.
     private let managed: Bool
-    #if ADDRESS_BOOK_PROTOTYPE
-    private let access: PrototypeAccess?
-    private let ticket: URL
+    #if ADDRESS_BOOK
+    private var access: ManagedAccess?
+    #if DEBUG
+    func installTestAccess(_ value: ManagedAccess) { if managed { access = value } }
+    #endif
+
+    func invalidateAccess() async { await access?.revokeAll() }
+    func mediaConnected(_ id: String) async { await access?.connected(id) }
+    func mediaEnded(_ id: String) async { await access?.ended(id) }
     #endif
 
     private let listener: TailHTTPServer
@@ -165,9 +171,8 @@ actor HostHTTPServer {
     ) {
         var info = stat()
         managed = lstat(managementMarker.path, &info) == 0 || errno != ENOENT
-        #if ADDRESS_BOOK_PROTOTYPE
-        access = managed ? closeManagedSession.map { PrototypeAccess(close: $0) } : nil
-        ticket = managementMarker.appendingPathExtension("ticket")
+        #if ADDRESS_BOOK
+        access = managed ? closeManagedSession.map { ManagedAccess(close: $0) } : nil
         #endif
         self.pacer = pacer
         self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
@@ -178,7 +183,13 @@ actor HostHTTPServer {
         self.appleTouchIconProvider = appleTouchIconProvider
     }
 
-    func setRemoteURL(_ url: URL?) { remoteOrigin = url?.absoluteString }
+    func setRemoteURL(_ url: URL?) async {
+        guard remoteOrigin != url?.absoluteString else { return }
+        remoteOrigin = url?.absoluteString
+        #if ADDRESS_BOOK
+        await access?.revokeAll()
+        #endif
+    }
     func waitUntilListening() async throws { try await listener.waitUntilListening() }
 
     var listeningPort: UInt16? {
@@ -188,8 +199,8 @@ actor HostHTTPServer {
     }
 
     func stop() async {
-        #if ADDRESS_BOOK_PROTOTYPE
-        await access?.revoke()
+        #if ADDRESS_BOOK
+        await access?.revokeAll()
         #endif
         directGeneration &+= 1
         directConfig.enabled = false
@@ -291,29 +302,36 @@ actor HostHTTPServer {
         }
 
         if managed && !local {
-            #if ADDRESS_BOOK_PROTOTYPE
-            if let access {
-                if request.method == "POST", request.path == "/api/prototype/approve" {
-                    guard originMatches(headers["origin"], expected: origin),
-                          let body = try? await request.readBodyData(maxBytes: 128),
-                          let cookie = await access.redeem(body, ticket: ticket) else {
-                        return .error("Approval denied.", status: 403)
-                    }
-                    return HostResponse(status: 302, headers: [
-                        "location": "/", "cache-control": "no-store",
-                        "set-cookie": cookie + "; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=120"
-                    ])
+            #if ADDRESS_BOOK
+            guard let access else { return .error("Managed access unavailable.", status: 403) }
+            let cookie = headers["cookie"]
+            if request.method == "POST", request.path == "/api/managed/begin" || request.path == "/api/managed/poll" {
+                guard originMatches(headers["origin"], expected: origin) else {
+                    return .error("Invalid origin.", status: 403)
                 }
-                if !(await access.authorize(cookie: headers["cookie"], method: request.method, path: request.path)) {
-                    if request.method == "GET", request.path == "/" || request.path.hasPrefix("/display/") {
-                        return HostResponse(status: 200, type: "text/html; charset=utf-8",
-                                            body: Data(PrototypeAccess.loginPage.utf8))
+                do {
+                    if request.path == "/api/managed/begin" {
+                        let challenge = try await access.begin(origin: origin)
+                        return try .json(["portal": challenge.portal.absoluteString], extraHeaders: [
+                            "set-cookie": challenge.cookie + "; Secure; HttpOnly; SameSite=Strict; Path=/"
+                        ])
                     }
-                    return .error("Managed access required.", status: 403)
+                    let approved = try await access.poll(cookie: cookie)
+                    return try .json(["approved": approved])
+                } catch {
+                    return .error("Approval unavailable.", status: 403)
                 }
-            } else {
-                return .error("Managed access unavailable.", status: 403)
             }
+            let current = request.method == "GET" && request.path == "/api/managed/current"
+            guard await access.authorize(cookie: cookie, method: request.method,
+                                         path: current ? "/api/status" : request.path, origin: origin) else {
+                if request.method == "GET", Self.staticResource(for: request.path)?.file == "index.html" {
+                    return HostResponse(status: 200, type: "text/html; charset=utf-8", body: ManagedViewer.loginPage,
+                                        extraHeaders: ["content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"])
+                }
+                return .error("Managed access required.", status: 403)
+            }
+            if current { return HostResponse(status: 204, headers: ["cache-control": "no-store"]) }
             #else
             return .error("Managed access unavailable.", status: 403)
             #endif
@@ -730,22 +748,40 @@ actor HostHTTPServer {
                     hostHeader: hostHeader,
                     query: request.query
                 )
-                #if ADDRESS_BOOK_PROTOTYPE
-                if !local, let access, input.path == "/api/offer" {
-                    guard let grant = await access.reserve(cookie: request.headers["cookie"]) else {
-                        return .error("Managed access expired.", status: 403)
+                #if ADDRESS_BOOK
+                if managed && !local {
+                    let cookie = request.headers["cookie"]
+                    // Reading the request body may have outlived the grant.
+                    guard let access, origin == remoteOrigin,
+                          await access.authorize(cookie: cookie, method: input.method, path: input.path, origin: origin)
+                    else { return .error("Managed access expired.", status: 403) }
+                    if input.path == "/api/status" {
+                        let result = try await handler(input)
+                        return HostResponse(status: result.status, type: "application/json",
+                                            body: try ManagedViewer.status(result.body))
                     }
-                    let answer = try await handler(input)
-                    guard answer.status == 200 else {
-                        await access.expire(grant)
-                        return answer
+                    if input.path == "/api/offer" {
+                        guard ManagedViewer.allowedOffer(input.body),
+                              let grant = await access.reserve(cookie: cookie, origin: origin) else {
+                            return .error("Managed offer denied.", status: 403)
+                        }
+                        do {
+                            let answer = try await handler(input)
+                            guard answer.status == 200 else {
+                                await access.expire(grant)
+                                return answer
+                            }
+                            guard let json = try? JSONSerialization.jsonObject(with: answer.body) as? [String: Any],
+                                  let id = json["sessionID"] as? String, await access.bind(id, to: grant) else {
+                                await access.expire(grant)
+                                return .error("Managed access expired.", status: 403)
+                            }
+                            return answer
+                        } catch {
+                            await access.expire(grant)
+                            throw error
+                        }
                     }
-                    guard let json = try? JSONSerialization.jsonObject(with: answer.body) as? [String: Any],
-                          let id = json["sessionID"] as? String,
-                          await access.bind(id, to: grant) else {
-                        return .error("Managed access expired.", status: 403)
-                    }
-                    return answer
                 }
                 #endif
                 return try await handler(input)
@@ -764,6 +800,12 @@ actor HostHTTPServer {
         }
         let url = webRoot.appendingPathComponent(resource.file)
         if let body = try? await HTTPFileIO.run({ try Data(contentsOf: url) }) {
+            #if ADDRESS_BOOK
+            if managed && !local && resource.file == "index.html" {
+                guard let page = ManagedViewer.page(body) else { return .error("Viewer unavailable.", status: 503) }
+                return HostResponse(status: 200, type: resource.mime, body: page)
+            }
+            #endif
             if resource.file == "index.html", request.method == "GET", inlineStatus,
                let statusResp = try? await handler(HostRequest(
                    method: "GET",

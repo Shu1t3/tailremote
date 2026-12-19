@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Сервер адресной книги TailRemote
-  version: 1.2.0
+  version: 1.4.0
   description: |
     Клиенты используют HTTPS. Секрет передаётся только в теле запроса входа или регистрации.
     POST для устройств подписывается Ed25519. Подписываются метод POST, путь,
@@ -165,6 +165,24 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
 
+  /api/v1/capabilities:
+    get:
+      summary: Версия протокола управляемого доступа и доступные платформы регистрации
+      responses:
+        '200':
+          description: Отсутствие маршрута в старой версии сервера не подтверждает поддержку управления.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [managedAccess, platforms]
+                properties:
+                  managedAccess: { type: integer, const: 1 }
+                  platforms:
+                    type: array
+                    items: { type: string, enum: [macos, windows, linux] }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/v1/devices:
     get:
       summary: Реестр устройств для участника книги
@@ -271,6 +289,183 @@ paths:
             schema: { type: object, additionalProperties: false }
       responses:
         '200': { $ref: '#/components/responses/Device' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/access-requests/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Получить имя и адрес компьютера для проверки в портале
+      responses:
+        '200':
+          description: ApprovalTarget
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalTarget' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    post:
+      summary: Однократно подтвердить запрос PIN этого компьютера
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Approval' }
+      responses:
+        '200':
+          description: Acknowledgement
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Acknowledgement' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/devices/{id}/access-requests:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Создать запрос на 120 секунд для зарегистрированного адреса
+      security:
+        - deviceSignature: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/DeviceTime'
+        - $ref: '#/components/parameters/DeviceNonce'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AccessEndpoint' }
+      responses:
+        '200':
+          description: AccessRequest
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccessRequest' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/devices/{id}/redeem:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Проверить ожидание или однократно получить разрешение
+      security:
+        - deviceSignature: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/DeviceTime'
+        - $ref: '#/components/parameters/DeviceNonce'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Redemption' }
+      responses:
+        '200':
+          description: Lease
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Lease' }
+        '202':
+          description: PendingApproval
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PendingApproval' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/devices/{id}/renew:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Проверить разрешение и продлить максимум на 120 секунд
+      security:
+        - deviceSignature: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/DeviceTime'
+        - $ref: '#/components/parameters/DeviceNonce'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LeaseReference' }
+      responses:
+        '200':
+          description: Lease
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Lease' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/devices/{id}/started:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Подтвердить фактическое начало сеанса
+      security:
+        - deviceSignature: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/DeviceTime'
+        - $ref: '#/components/parameters/DeviceNonce'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LeaseReference' }
+      responses:
+        '200':
+          description: Acknowledgement
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Acknowledgement' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/devices/{id}/end:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Завершить разрешение и записать причину
+      security:
+        - deviceSignature: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/DeviceTime'
+        - $ref: '#/components/parameters/DeviceNonce'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LeaseEnd' }
+      responses:
+        '200':
+          description: Acknowledgement
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Acknowledgement' }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
@@ -605,6 +800,70 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    AccessEndpoint:
+      type: object
+      required: [host, port]
+      additionalProperties: false
+      properties:
+        host: { type: string }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+    AccessRequest:
+      type: object
+      required: [id, expiresAt]
+      properties:
+        id: { type: string }
+        expiresAt: { $ref: '#/components/schemas/UnixTime' }
+    ApprovalTarget:
+      allOf:
+        - $ref: '#/components/schemas/AccessRequest'
+      type: object
+      required: [name, host, port]
+      properties:
+        name: { type: string }
+        host: { type: string }
+        port: { type: integer }
+    Approval:
+      type: object
+      required: [pin]
+      additionalProperties: false
+      properties:
+        pin: { $ref: '#/components/schemas/Pin' }
+    Redemption:
+      type: object
+      required: [requestId]
+      additionalProperties: false
+      properties:
+        requestId: { type: string, minLength: 1 }
+    PendingApproval:
+      type: object
+      required: [pending]
+      properties:
+        pending: { const: true }
+    LeaseReference:
+      type: object
+      required: [leaseId]
+      properties:
+        leaseId: { type: string, minLength: 1 }
+    Lease:
+      allOf:
+        - $ref: '#/components/schemas/LeaseReference'
+      type: object
+      required: [expiresAt]
+      properties:
+        expiresAt: { $ref: '#/components/schemas/UnixTime' }
+    LeaseEnd:
+      allOf:
+        - $ref: '#/components/schemas/LeaseReference'
+      type: object
+      unevaluatedProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 64
+          examples: [closed, expired, revoked, failed, test, cancelled, disconnected]
+    Acknowledgement:
+      type: object
+      additionalProperties: false
     DeviceFields:
       type: object
       required: [host, port, version]
@@ -624,7 +883,7 @@ components:
       required: [name, platform, publicKey, secret]
       properties:
         name: { type: string, minLength: 1, maxLength: 100 }
-        platform: { const: macos }
+        platform: { type: string, enum: [macos, windows, linux] }
         publicKey: { type: string, contentEncoding: base64 }
         secret: { type: string, writeOnly: true }
     Pin:

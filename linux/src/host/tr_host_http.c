@@ -380,6 +380,19 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         }
     }
 
+    if (host->managed && !local) {
+        if (is_direct_req) {
+            tailhttp_send_error(conn, 403, "Managed access requires Tailscale HTTPS.", NULL, false);
+            return;
+        }
+#ifdef TR_ADDRESS_BOOK
+        if (tr_book_handled(host, conn, req, expected_origin)) return;
+#else
+        tailhttp_send_error(conn, 403, "Managed access unavailable.", NULL, false);
+        return;
+#endif
+    }
+
     /* Direct Network authentication */
     uint64_t direct_auth_gen = 0;
     bool direct_cookie_auth = false;
@@ -542,7 +555,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/offer") == 0) {
-        tr_host_handle_offer(host, conn, req, is_direct_req, direct_auth_gen);
+        tr_host_handle_offer(host, conn, req, is_direct_req, direct_auth_gen, NULL);
         return;
     }
 

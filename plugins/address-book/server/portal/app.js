@@ -40,6 +40,9 @@ function toast(message) {
   notice = setTimeout(() => $('toast').hidden = true, 3200);
 }
 function signedOut(message) {
+  clearTimeout(expiry);
+  $('approval').hidden = true;
+  $('devicePin').value = '';
   modal.close();
   $('shell').hidden = true;
   $('login').hidden = false;
@@ -392,12 +395,82 @@ $('reveal').onclick = () => {
   revealButton();
 };
 
+// The approval page never loads a cached book or accepts a destination from the URL.
+const approving = location.hash.startsWith('#access=');
+const requestID = location.hash.slice('#access='.length);
+const accessPath = 'access-requests/' + requestID;
+let expiry;
+function approvalState(title, message, retry = false) {
+  clearTimeout(expiry);
+  $('login').hidden = true;
+  $('approval').hidden = false;
+  $('approvalTitle').textContent = title;
+  $('approvalHint').textContent = message;
+  $('destination').hidden = $('approve').hidden = true;
+  $('devicePin').value = '';
+  $('retryApproval').hidden = !retry;
+}
+function denied() {
+  approvalState('Запрос недоступен', 'Повторите запрос во вкладке компьютера или в приложении TailRemote.');
+}
+function approvalError(error) {
+  if (error.status === 401 || error.name === 'AbortError') return;
+  if (error.status === 429) {
+    approvalState('Слишком много попыток', 'Повторите через минуту.', true);
+  } else if (error.status >= 400 && error.status < 500) {
+    denied();
+  } else {
+    approvalState('Нет связи с сервером', 'Для подтверждения подключения требуется связь с сервером.', true);
+  }
+}
+async function loadApproval() {
+  if (!/^[A-Z2-7]{26}$/.test(requestID)) return denied();
+  approvalState('Проверяем запрос', 'Запрашиваем сведения о компьютере…');
+  try {
+    const device = await book.request(accessPath);
+    if (device.id !== requestID || !Number.isFinite(device.expiresAt)) return denied();
+    approvalState('Подключение к компьютеру',
+      'Сверьте адрес. Подтверждайте только собственный запрос из открытой вкладки компьютера или приложения TailRemote.');
+    $('deviceName').textContent = device.name;
+    $('deviceAddress').textContent = 'https://' + address(device);
+    $('destination').hidden = $('approve').hidden = false;
+    $('approve').querySelector('.error').textContent = '';
+    $('devicePin').focus();
+    expiry = setTimeout(denied, Math.max(0, device.expiresAt * 1000 - Date.now()));
+  } catch (error) { approvalError(error); }
+}
+$('retryApproval').onclick = loadApproval;
+$('approve').onsubmit = async event => {
+  event.preventDefault();
+  const button = $('approve').querySelector('button');
+  if (button.disabled || $('approve').hidden) return;
+  button.disabled = true;
+  const pin = $('devicePin').value;
+  $('devicePin').value = '';
+  try {
+    await book.request(accessPath, 'POST', {pin});
+    history.replaceState(null, '', '/');
+    approvalState('Подключение разрешено', 'Вернитесь в исходную вкладку компьютера или в приложение TailRemote. Эту вкладку можно закрыть.');
+  } catch (error) {
+    if (error.status === 403 && error.message === 'invalid_pin') {
+      $('approve').querySelector('.error').textContent = 'Неверный PIN компьютера. Повторите ввод.';
+      $('devicePin').focus();
+    } else approvalError(error);
+  } finally { button.disabled = false; }
+};
+window.addEventListener('hashchange', () => {
+  if (approving || location.hash.startsWith('#access=')) location.reload();
+});
+
 $('auth').onsubmit = async event => {
   event.preventDefault();
   const button = $('auth').querySelector('.primary');
   button.disabled = true;
   try {
-    await book.start($('secret').value);
+    if (approving) {
+      await book.request('auth', 'POST', {secret: $('secret').value});
+      await loadApproval();
+    } else await book.start($('secret').value);
     $('secret').value = '';
   } catch (error) {
     $('auth').querySelector('.error').textContent = ({
@@ -470,7 +543,8 @@ document.addEventListener('visibilitychange', poll);
 window.addEventListener('online',poll);
 window.addEventListener('offline',poll);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/worker.js').catch(() => {});
-book.start().catch(error => {
+if (approving) loadApproval();
+else book.start().catch(error => {
   if (error.status !== 401) signedOut(busyMessage);
 });
 setInterval(poll, 5000);

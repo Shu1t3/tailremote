@@ -89,7 +89,6 @@ if ProcessInfo.processInfo.environment["TAILREMOTE_ADDRESS_BOOK"] == "1" {
     let plugin = Target.Dependency.product(name: "TailAddressBook", package: "TailAddressBook")
     hostDependencies.append(plugin)
     addressBookSettings.append(.define("ADDRESS_BOOK"))
-    addressBookSettings.append(.define("ADDRESS_BOOK_PROTOTYPE", .when(configuration: .debug)))
 }
 
 packageTargets.append(contentsOf: [

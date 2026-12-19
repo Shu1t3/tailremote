@@ -14,11 +14,14 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/argon2"
 )
+
+var platforms = []string{"macos", "windows", "linux"}
 
 const devicePath = "/api/v1/devices"
 
@@ -51,7 +54,7 @@ func deviceRoute(path string) (id, action, allowed string) {
 	}
 	rest, ok := strings.CutPrefix(path, devicePath+"/")
 	id, action, _ = strings.Cut(rest, "/")
-	if ok && id != "" && len(id) <= 128 && (action == "heartbeat" || action == "pin" || action == "revoke") {
+	if ok && id != "" && len(id) <= 128 && (action == "heartbeat" || action == "pin" || action == "revoke" || accessAction(action)) {
 		return id, action, "POST"
 	}
 	return "", "", ""
@@ -96,7 +99,7 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 			return
 		}
 		in.Name = strings.TrimSpace(in.Name)
-		if !validText(in.Name, 100) || in.Platform != "macos" {
+		if !validText(in.Name, 100) || !slices.Contains(platforms, in.Platform) {
 			fail(w, 400, "invalid_body")
 			return
 		}
@@ -153,6 +156,27 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 		return
 	}
 	defer tx.Rollback()
+	if accessAction(action) {
+		status, result, err := hostAccess(ctx, tx, id, action, body, a.now().Unix())
+		if err != nil {
+			var p bookProblem
+			if errors.As(err, &p) && p.status == 403 {
+				tx.Rollback()
+				if deviceEvent(ctx, a.db, id, action+"_"+p.code, now) != nil {
+					unavailable(w)
+					return
+				}
+			}
+			reportBookError(w, err)
+			return
+		}
+		if err = tx.Commit(); err != nil {
+			unavailable(w)
+			return
+		}
+		reply(w, status, result)
+		return
+	}
 	status := 200
 	if id != "" {
 		var revoked bool

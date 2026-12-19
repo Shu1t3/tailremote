@@ -289,6 +289,10 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
     tr_panel_draw_text_box(g, cr, "My Devices", (double)TR_OUTER_MARGIN + 2.0, l->peers_title_y,
                            180.0, 20.0, &f_section, pal->fg_secondary);
 
+#ifdef TR_ADDRESS_BOOK
+    tr_panel_draw_text_box(g, cr, "Address book", l->width - TR_OUTER_MARGIN - 105,
+                           l->peers_title_y, 105, 20, &f_pbtn, pal->accent_icon);
+#endif
     /* 6. Peers Card */
     tr_panel_draw_card(g, cr, l->peers_card, pal);
 
@@ -347,6 +351,12 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
             double text_w = has_action
                 ? (btn.x - text_x - 12.0)
                 : ((row.x + row.w - ((double)TR_CARD_PAD - 1.0)) - text_x);
+#ifdef TR_ADDRESS_BOOK
+            if (*peer->url) {
+                text_w = btn.x - text_x - 44.0;
+                tr_panel_draw_text_box(g, cr, "+", btn.x - 36, btn.y, 32, btn.h, &f_pbtn, pal->accent_icon);
+            }
+#endif
             tr_panel_draw_text_box(g, cr, peer->hostname, text_x, row.y + 9.0, text_w, 21.0,
                                    &f_peer, peer->online ? pal->fg : pal->fg_secondary);
 

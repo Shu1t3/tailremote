@@ -106,7 +106,7 @@ func migrate(ctx context.Context, db *sql.DB, secret string, now int64) error {
 		if _, err = tx.ExecContext(ctx, schema); err != nil {
 			return err
 		}
-	case (version >= 1 && version <= 3) && app == 0x54524D54:
+	case (version >= 1 && version <= 4) && app == 0x54524D54:
 	default:
 		return fmt.Errorf("unsupported database (application %d, schema %d)", app, version)
 	}
@@ -117,6 +117,11 @@ func migrate(ctx context.Context, db *sql.DB, secret string, now int64) error {
 	}
 	if version < 3 {
 		if _, err = tx.ExecContext(ctx, deviceSchema); err != nil {
+			return err
+		}
+	}
+	if version < 4 {
+		if _, err = tx.ExecContext(ctx, accessSchema); err != nil {
 			return err
 		}
 	}
@@ -137,7 +142,7 @@ func migrate(ctx context.Context, db *sql.DB, secret string, now int64) error {
 		if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO settings VALUES(1,?,?)", salt, verifier); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM access_requests; DELETE FROM sessions"); err != nil {
 			return err
 		}
 		kind := "secret_rotated"
@@ -159,6 +164,9 @@ type executor interface {
 }
 
 func cleanup(ctx context.Context, db executor, now int64) error {
+	if _, err := db.ExecContext(ctx, "DELETE FROM access_requests WHERE expires_at<=?", now); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at<=?", now); err != nil {
 		return err
 	}

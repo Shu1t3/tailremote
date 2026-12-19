@@ -10,6 +10,8 @@ final class MediaEngine {
     private nonisolated(unsafe) var screenWakeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var displayReconfigRegistered = false
     private var captureRestartTask: Task<Void, Never>?
+    var onSessionConnected: ((String) -> Void)?
+    var onSessionEnded: ((String) -> Void)?
     var onAllSessionsClosed: (() -> Void)?
     var onSessionCountChanged: ((Int) -> Void)?
 
@@ -204,7 +206,10 @@ final class MediaEngine {
         )
         session.didFinish = { [weak self] in Task { @MainActor in self?.close(sessionID: id) } }
         session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
-        session.didStart = { [weak self] in self?.lastSessionError = nil }
+        session.didStart = { [weak self] in
+            self?.lastSessionError = nil
+            self?.onSessionConnected?(id)
+        }
         session.didFail = { [weak self] error in self?.lastSessionError = error.localizedDescription }
         session.wireCallbacks()
 
@@ -338,6 +343,7 @@ final class MediaEngine {
     func close(sessionID: String) {
         let removed = sessions.removeValue(forKey: sessionID)
         removed?.shutdown()
+        if removed != nil { onSessionEnded?(sessionID) }
         updateActivity()
         if removed != nil && sessions.isEmpty {
             onAllSessionsClosed?()

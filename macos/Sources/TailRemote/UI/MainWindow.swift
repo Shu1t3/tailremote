@@ -1,4 +1,7 @@
 import AppKit
+#if ADDRESS_BOOK
+import TailAddressBook
+#endif
 
 // MARK: - HubViewController
 
@@ -32,6 +35,14 @@ final class HubViewController: NSViewController {
     let shareCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
     let tailscaleCard = TailscaleShareCard()
     let directCard = DirectShareCard()
+
+    #if ADDRESS_BOOK
+    private lazy var discovery = HubTheme.makeStack([emptyCard, peersCard], orientation: .vertical, alignment: .width, spacing: 9)
+    private lazy var book = BookPanel(profile: SettingsStore.defaultURL, show: { [weak self] selected in
+        self?.discovery.isHidden = selected
+        self?.notifyDesiredHeight()
+    }, open: { [weak self] url, name in self?.model.openBookEntry?(url, name) })
+    #endif
 
     // Devices section
     private let devicesTitleLabel = HubTheme.makeLabel("", size: 12, weight: .semibold, color: .secondaryLabelColor)
@@ -182,7 +193,12 @@ final class HubViewController: NSViewController {
         peersCard.addSubview(peersStack)
         peersStack.pinEdges(to: peersCard)
 
+        #if ADDRESS_BOOK
+        devicesHeader.addArrangedSubview(book.control)
+        let devicesSection = HubTheme.makeStack([devicesHeader, discovery, book.view], orientation: .vertical, alignment: .width, spacing: 9)
+        #else
         let devicesSection = HubTheme.makeStack([devicesHeader, emptyCard, peersCard], orientation: .vertical, alignment: .width, spacing: 9)
+        #endif
         bodyStack.addArrangedSubview(devicesSection)
 
         // 3. Footer Divider & Footer Bar
@@ -531,6 +547,9 @@ final class HubViewController: NSViewController {
         }
 
         for peer in state.peers {
+            #if ADDRESS_BOOK
+            peerRowsByID[peer.id]?.view.menu = book.menu(name: peer.name, url: peer.url)
+            #endif
             peerRowsByID[peer.id]?.update(
                 peer: peer,
                 incoming: state.incomingPeerIDs.contains(peer.id),

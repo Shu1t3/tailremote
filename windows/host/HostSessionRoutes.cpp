@@ -1,5 +1,9 @@
 #include "transfer/DropTargetProbe.h"
 #include "HostInternal.h"
+#include "ManagedMode.h"
+#ifdef TAILREMOTE_ADDRESS_BOOK
+#include "BookHost.h"
+#endif
 #include "Service.h"
 #include "WinFs.h"
 #include <objbase.h>
@@ -100,6 +104,11 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
     srv.Post("/api/control-state", control);
     srv.Post("/api/offer", [&, isDirect, ownerOf](const Req& r, Res& res){
         if (!isDirect && !test && local(r)) return replyError(res, "Open TailRemote from another tailnet device", 403);
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        book::Reservation reservation;
+        if (managedHost() && !reservation.reserve(r))
+            return replyError(res, "Managed offer denied.", 403);
+#endif
         if (!test) wakeDisplay();
         auto offerDoc = parseBody(r.body);
         if (!offerDoc) return replyError(res, "Invalid JSON body", 400);
@@ -214,6 +223,13 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                 return replyError(res, "Authentication required.", 401);
             }
         }
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        if (managedHost() && !reservation.bind(key)) {
+            std::lock_guard lock(mutex);
+            sessions.erase(key);
+            return replyError(res, "Managed access expired.", 403);
+        }
+#endif
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
                   .set("sdp", sdp);
@@ -223,6 +239,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         std::shared_ptr<Session> session;
         std::string ip;
         std::string networkPath;
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        if (managedHost() && !local(r) && !book::allowed(r))
+            return replyError(res, "Managed access expired.", 403);
+#endif
         bool sessDirect = false;
         {
             std::lock_guard lock(mutex);

@@ -29,6 +29,27 @@
     </div>
   </main>
 
+  <main id="approval" hidden>
+    <div class="approvalCard">
+      <div class="brand"><img src="/icon.svg" width="36" alt="">TailRemote</div>
+      <h1 id="approvalTitle">Подключение к компьютеру</h1>
+      <div id="destination" hidden>
+        <strong id="deviceName" dir="auto"></strong>
+        <p id="deviceAddress"></p>
+      </div>
+      <p id="approvalHint" role="status"></p>
+      <form id="approve" hidden autocomplete="off">
+        <label for="devicePin">PIN компьютера</label>
+        <input id="devicePin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required
+               autocomplete="off" title="Введите шесть цифр" placeholder="••••••">
+        <p role="alert" class="error"></p>
+        <button class="primary">Разрешить подключение</button>
+      </form>
+      <button id="retryApproval" hidden>Повторить запрос</button>
+      <a href="/">В адресную книгу</a>
+    </div>
+  </main>
+
   <div id="shell" hidden>
     <button id="shade" aria-label="Закрыть панель"></button>
     <aside id="sidebar">

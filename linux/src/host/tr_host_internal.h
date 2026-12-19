@@ -18,6 +18,10 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
+#ifdef TR_ADDRESS_BOOK
+#include "tr_book.h"
+#endif
+
 #define TR_MAX_SESSIONS              8
 #define TR_MAX_DISPLAYS              16
 #define TR_MAX_AUTH_TRACK            64
@@ -42,6 +46,7 @@ typedef struct tr_session {
     char display_id[64];
     char host_ip[64];
     bool direct;
+    bool managed;
     int fps;
     uint32_t max_bitrate_bps;
     bool show_cursor;
@@ -120,6 +125,13 @@ struct tr_host {
     int global_auth_fail_count;
     char last_session_error[256];
 
+    bool managed;
+#ifdef TR_ADDRESS_BOOK
+    char book_dir[PATH_MAX];
+    pthread_t book_thread;
+    bool book_running;
+    atomic_bool book_stop, book_ready;
+#endif
     pthread_t reaper_thread;
     bool reaper_started;
     pthread_mutex_t reaper_mu;
@@ -168,7 +180,7 @@ void tr_host_teardown_session_resources(tr_session_t *s);
 
 /* tr_host_offer.c */
 void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
-                          bool is_direct_req, uint64_t offer_direct_gen);
+                          bool is_direct_req, uint64_t offer_direct_gen, char *reservation);
 
 /* tr_host_sessions.c */
 bool tr_host_parse_valid_fps(const tr_jv_t *v, int *out);

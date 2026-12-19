@@ -1,6 +1,10 @@
 #include <winsock2.h>
 #include "Host.h"
 #include "HostInternal.h"
+#include "ManagedMode.h"
+#ifdef TAILREMOTE_ADDRESS_BOOK
+#include "BookHost.h"
+#endif
 #include "DisplayModes.h"
 #include "Firewall.h"
 #include "Service.h"
@@ -65,6 +69,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     Rtc rtc;
     Transfer transfer(options ? options->transferDirectory : std::wstring{});
     SessionMap sessions;
+    (void)managedHost(); // Latch the local policy before opening listeners.
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    auto accessWatcher = book::watch(sessions, mutex);
+#endif
     auto refresh = [&] {
         bool wasConnected = false;
         {
@@ -95,6 +103,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             current.authority.clear();
             current.error = res.error;
         }
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        if (!test) book::refresh(current.authority);
+#endif
         std::lock_guard lock(mutex);
         net = std::move(current);
     };
@@ -511,6 +522,12 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     maintenance.request_stop();
     maintenance.join();
     joinProgDisc();
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    if (accessWatcher.joinable()) {
+        accessWatcher.request_stop();
+        accessWatcher.join();
+    }
+#endif
     sessions.clear();
     if (physicalModes) restoreModes();
     return true;

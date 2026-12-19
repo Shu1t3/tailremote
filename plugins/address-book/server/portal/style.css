@@ -32,6 +32,17 @@ label :is(input,textarea,select) {margin-top:5px}
 .field .icon {right:5px;width:36px;height:36px}
 .error {color:#b12434;font-size:14px}
 .error:empty {display:none}
+#approval {display:grid;min-height:100dvh;place-items:center;padding:16px;background:radial-gradient(ellipse at top,#deebff,transparent)}
+.approvalCard {display:grid;gap:20px;min-width:0;width:min(458px,100%);padding:clamp(22px,6vw,40px);border:1px solid var(--line);border-radius:24px;background:white;box-shadow:0 16px 70px #264f8c0d}
+.approvalCard>* {min-width:0}
+.approvalCard h1 {font-size:26px}
+.approvalCard a,#retryApproval {color:var(--blue)}
+#destination {padding:16px;background:var(--paper);border-radius:12px;overflow-wrap:anywhere}
+#deviceName {font-size:18px}
+#deviceAddress {margin-top:4px;font-size:14px}
+#approve {display:grid;gap:10px}
+#devicePin {text-align:center;letter-spacing:.5em;padding-left:1em;font-size:22px}
+#approve button {margin-top:8px}
 #login {display:grid;min-height:100dvh;place-items:center;padding:24px}
 .welcome {background:white;width:min(890px,100%);display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:24px;box-shadow:0 16px 70px #264f8c0d;overflow:hidden}
 .scene {background:radial-gradient(ellipse at center,#f4fbff,#deebff);display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:28px;gap:8px}

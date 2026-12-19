@@ -55,6 +55,95 @@ def edit(page, name, new_name):
     page.fill('[name="name"]', new_name)
 
 
+def check_approval(host):
+    request = host.evaluate("devicePost('access-requests',{host:'studio.example.ts.net',port:7443})")
+    link = url + "/#access=" + request["id"]
+    context = host.context.browser.new_context(viewport={"width": 375, "height": 810})
+    page = context.new_page()
+    page.set_default_timeout(6000)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(link)
+    expect(page.locator("#login")).to_be_visible()
+    expect(page.locator("#devicePin")).not_to_be_visible()
+    page.fill("#secret", "001234")
+    button(page, "Войти").click()
+    expect(page.locator("#deviceName")).to_have_text("Mac студии")
+    expect(page.locator("#deviceAddress")).to_have_text("https://studio.example.ts.net:7443")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    screenshot(page, "approval-mobile")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.fill("#devicePin", "100000")
+    button(page, "Разрешить подключение").click()
+    expect(page.locator("#approve .error")).to_contain_text("Неверный PIN")
+    expect(page.locator("#devicePin")).to_have_value("")
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    context.set_offline(True)
+    page.reload()
+    expect(page.locator("#retryApproval")).to_be_visible()
+    expect(page.locator("#devicePin")).not_to_be_visible()
+    context.set_offline(False)
+    button(page, "Повторить запрос").click()
+    expect(page.locator("#devicePin")).to_be_visible()
+    screenshot(page, "approval")
+    page.fill("#devicePin", "009852")
+    button(page, "Разрешить подключение").click()
+    expect(page.locator("#approvalTitle")).to_have_text("Подключение разрешено")
+    expect(page.locator("#devicePin")).not_to_be_visible()
+    expect(page).to_have_url(url + "/")
+    assert page.evaluate("localStorage.length") == 0
+    lease = host.evaluate("id => devicePost('redeem',{requestId:id})", request["id"])
+    assert lease["leaseId"]
+    host.evaluate("leaseId => devicePost('end',{leaseId,reason:'closed'})", lease["leaseId"])
+    page.goto(link)
+    expect(page.locator("#approvalTitle")).to_have_text("Запрос недоступен")
+    expect(page.locator("#devicePin")).not_to_be_visible()
+    context.close()
+
+
+def check_viewer(host, html):
+    # The login HTML comes from the Swift plugin. Simulate only its private
+    # browser-facing routes, using the real signed device and TLS portal.
+    origin = "https://studio.example.ts.net:7443"
+    context = host.context.browser.new_context()
+    viewer = context.new_page()
+    viewer.on("pageerror", lambda e: errors.append(str(e)))
+    state = {}
+
+    def route_host(route):
+        path = route.request.url[len(origin):]
+        if path == "/":
+            route.fulfill(content_type="text/html; charset=utf-8",
+                          body="viewer ready" if "leaseId" in state else html)
+        elif path == "/api/managed/begin":
+            assert route.request.method == "POST"
+            state.update(host.evaluate("devicePost('access-requests',{host:'studio.example.ts.net',port:7443})"))
+            route.fulfill(json={"portal": url + "/#access=" + state["id"]})
+        elif path == "/api/managed/poll":
+            grant = host.evaluate("id => devicePost('redeem',{requestId:id})", state["id"])
+            state.update(grant)
+            route.fulfill(json={"approved": "leaseId" in grant})
+        else:
+            route.fulfill(status=404)
+
+    context.route(origin + "/**", route_host)
+    viewer.goto(origin)
+    button(viewer, "Запросить доступ").click()
+    expect(viewer.locator("#portal")).to_be_visible()
+    screenshot(viewer, "host-login")
+    with context.expect_page() as opened:
+        viewer.locator("#portal").click()
+    portal = opened.value
+    portal.fill("#secret", "001234")
+    button(portal, "Войти").click()
+    portal.fill("#devicePin", "009852")
+    button(portal, "Разрешить подключение").click()
+    expect(portal.locator("#approvalTitle")).to_have_text("Подключение разрешено")
+    viewer.bring_to_front()
+    expect(viewer.locator("body")).to_have_text("viewer ready", timeout=10000)
+    host.evaluate("leaseId => devicePost('end',{leaseId,reason:'closed'})", state["leaseId"])
+    context.close()
+
+
 def check_registry(page):
     # Exercise the deployed JSON and signature formats using an ephemeral
     # browser key. No native keychain or Tailscale account is involved.
@@ -87,6 +176,9 @@ def check_registry(page):
     page.evaluate("devicePost('pin',{pin:'009852',confirmation:'009852'})")
     button(page, "Обновить книгу").click()
     expect(card.locator("a")).to_have_count(1)
+    check_approval(page)
+    if os.getenv("TAILREMOTE_MANAGED_HTML"):
+        check_viewer(page, Path(os.environ["TAILREMOTE_MANAGED_HTML"]).read_text())
     card.locator(".info").click()
     button(page, "Изменить").click()
     expect(page.locator('[name="host"]')).to_be_disabled()

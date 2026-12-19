@@ -354,6 +354,12 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
                            double scroll_y, double x, double y) {
     tr_hit_t h = { TR_HIT_NONE, -1 };
 
+#ifdef TR_ADDRESS_BOOK
+    if (rect_contains((tr_rect_t){ l->width - TR_OUTER_MARGIN - 105, l->peers_title_y, 105, 20 }, x, y)) {
+        h.kind = TR_HIT_BOOK;
+        return h;
+    }
+#endif
     if (rect_contains(l->close_btn, x, y)) {
         h.kind = TR_HIT_CLOSE_BTN;
         return h;
@@ -438,6 +444,12 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
                     if (est_w < name_r.w) name_r.w = est_w;
                 }
                 h.peer_index = (int)i;
+#ifdef TR_ADDRESS_BOOK
+                if (*st->peers[i].url && rect_contains((tr_rect_t){btn.x - 36,btn.y,32,btn.h},x,y)) {
+                    h.kind = TR_HIT_BOOK_ADD;
+                    return h;
+                }
+#endif
                 if (has_action && rect_contains(btn, x, y)) {
                     h.kind = TR_HIT_PEER_ACTION;
                 } else if (st->peers[i].url[0] && rect_contains(name_r, x, y)) {

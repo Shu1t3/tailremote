@@ -175,7 +175,13 @@ int maxContentScroll() {
 }
 
 void layoutDevices() {
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    putScrollable(PeersTitle, 22, deviceTop() - 26, width - 194, 20);
+    putScrollable(BookButton, width - 167, deviceTop() - 29, 145, 24);
+    set(BookButton, L"Адресная книга…");
+#else
     putScrollable(PeersTitle, 22, deviceTop() - 26, width - 44, 20);
+#endif
     for (size_t i = 0; i < peers.size(); ++i)
         putScrollable(FirstPeer + int(i), 21, deviceTop() + 1 + int(i) * kRowH, width - 42, kRowH);
     putScrollable(EmptyLabel, 36, deviceTop() + 12, width - 72, 32);

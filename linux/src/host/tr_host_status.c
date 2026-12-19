@@ -256,6 +256,19 @@ void tr_host_handle_status(tr_host_t *host, tailhttp_conn_t *conn,
     tr_host_reap_stale_sessions(host);
     size_t jlen = 0;
     char *json = build_status_json(host, req, is_direct_req, &jlen);
+#ifdef TR_ADDRESS_BOOK
+    if (host->managed && !tr_host_is_local_request(host, req, is_direct_req)) {
+        char *safe = tr_book_call("status", json, NULL, NULL, NULL);
+        free(json);
+        if (!safe || *safe == '!') {
+            free(safe);
+            tailhttp_send_error(conn, 403, "Managed status unavailable.", NULL, false);
+            return;
+        }
+        json = safe;
+        jlen = strlen(json);
+    }
+#endif
     tailhttp_send_json(conn, 200, json, jlen, NULL);
     free(json);
 }
@@ -306,6 +319,21 @@ void tr_host_handle_index_html(tr_host_t *host, tailhttp_conn_t *conn, const tai
         return;
     }
 
+#ifdef TR_ADDRESS_BOOK
+    if (host->managed && !tr_host_is_local_request(host, req, is_direct_req)) {
+        char *script = tr_book_call("script", NULL, NULL, NULL, NULL);
+        char *page = NULL;
+        if (script && *script && *script != '!' &&
+            asprintf(&page, "%.*s%s%s", (int)(script_pos-html), html, script, script_pos) >= 0) {
+            tailhttp_send_bytes(conn, 200, "text/html; charset=utf-8", page, strlen(page),
+                                "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\n");
+            free(page);
+        } else tailhttp_send_error(conn, 403, "Viewer unavailable.", NULL, false);
+        free(script);
+        free(html);
+        return;
+    }
+#endif
     size_t status_len = 0;
     char *status_json = build_status_json(host, req, is_direct_req, &status_len);
     size_t safe_len = 0;

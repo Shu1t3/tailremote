@@ -312,3 +312,34 @@ func TestDeviceConcurrentPIN(t *testing.T) {
 		t.Fatalf("concurrent assignment: %v", statuses)
 	}
 }
+
+func TestNativePlatforms(t *testing.T) {
+	for _, platform := range []string{"windows", "linux", "macos", "unsupported"} {
+		t.Run(platform, func(t *testing.T) {
+			f := newDeviceFixture(t)
+			const path = "/api/v1/capabilities"
+			call(t, f.a, 401, "GET", path, "", "", nil)
+			var caps struct {
+				ManagedAccess int
+				Platforms     []string
+			}
+			if json.Unmarshal(call(t, f.a, 200, "GET", path, "", "", f.cookie).Body.Bytes(), &caps) != nil || caps.ManagedAccess != 1 {
+				t.Fatal("missing capabilities")
+			}
+			supported := platform != "unsupported"
+			if slices.Contains(caps.Platforms, platform) != supported {
+				t.Fatal("incorrect platform list")
+			}
+			registration := strings.Replace(f.registration(), "macos", platform, 1)
+			if !supported {
+				f.post("", registration, 400)
+				return
+			}
+			d := f.post("", registration, 201)
+			if d.Platform != platform || f.listOne().Platform != platform {
+				t.Fatal("incorrect device platform")
+			}
+			f.post("/"+d.ID+"/heartbeat", firstBeat, 200)
+		})
+	}
+}

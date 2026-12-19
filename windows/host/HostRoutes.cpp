@@ -1,4 +1,8 @@
 #include "HostInternal.h"
+#include "ManagedMode.h"
+#ifdef TAILREMOTE_ADDRESS_BOOK
+#include "BookHost.h"
+#endif
 #include "DisplayModes.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
@@ -334,8 +338,15 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         return doc;
     };
-    srv.Get("/api/status", [buildStatusDoc](const Req& r, Res& res){
+    srv.Get("/api/status", [&, buildStatusDoc](const Req& r, Res& res){
         auto doc = buildStatusDoc(r);
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        if (managedHost() && !local(r)) {
+            auto safe = book::invoke("status", doc.dump());
+            if (book::failed(safe)) return replyError(res, "Managed status unavailable.", 403);
+            return res.set_content(std::move(safe), "application/json");
+        }
+#endif
         reply(res, doc);
     });
     srv.Post("/api/wake", [&, isDirect](const Req& r, Res& res) {
@@ -637,6 +648,17 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         res.set_header("Cache-Control", "public, max-age=86400");
     });
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        if (managedHost() && !local(r)) {
+            auto html = readSmallFile(fs::join(web, L"index.html"));
+            auto pos = html.find("<script");
+            auto script = book::invoke("script");
+            if (pos == std::string::npos || book::failed(script))
+                return replyError(res, "Viewer unavailable.", 403);
+            html.insert(pos, script);
+            return res.set_content(std::move(html), "text/html; charset=utf-8");
+        }
+#endif
         bool allowInline = !isDirect;
         if (isDirect) {
             std::string tok;

@@ -59,6 +59,9 @@ final class HubViewModel {
     private let host: HostController
     let updater: AppUpdater
     private let onSyncTailnet: (@escaping @MainActor () -> Void) -> Void
+    #if ADDRESS_BOOK
+    var openBookEntry: ((URL, String) -> Void)?
+    #endif
     private let onOpenPeer: (DesktopPeer) -> Void
     private let onPeersUpdated: ([DesktopPeer]) -> Void
     private let readRecent: () -> [String: String]

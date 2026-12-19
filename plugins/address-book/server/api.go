@@ -22,13 +22,14 @@ import (
 const cookieName = "__Host-tr-session"
 
 type api struct {
-	pinAttempts  limiter
-	disableCache bool
-	db           *sql.DB
-	secret       []byte
-	origin       string
-	now          func() time.Time
-	attempts     limiter
+	pinAttempts      limiter
+	approvalAttempts limiter
+	disableCache     bool
+	db               *sql.DB
+	secret           []byte
+	origin           string
+	now              func() time.Time
+	attempts         limiter
 }
 
 // A global cap bounds the per-source map even under high source churn.
@@ -85,8 +86,12 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if action != "" {
 		allowed = methods
 	}
+	requestID, hasRequest := strings.CutPrefix(path, "/api/v1/access-requests/")
+	if hasRequest && requestID != "" && len(requestID) <= 128 && !strings.Contains(requestID, "/") {
+		allowed = "GET, POST"
+	}
 	switch path {
-	case "/readyz", "/api/v1/audit":
+	case "/readyz", "/api/v1/audit", "/api/v1/capabilities":
 		allowed = "GET"
 	case "/api/v1/auth":
 		allowed = "POST"
@@ -149,6 +154,14 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		unavailable(w)
+		return
+	}
+	if path == "/api/v1/capabilities" {
+		reply(w, 200, map[string]any{"managedAccess": 1, "platforms": platforms})
+		return
+	}
+	if hasRequest {
+		a.portalAccess(w, r, s, requestID)
 		return
 	}
 	if path == devicePath {

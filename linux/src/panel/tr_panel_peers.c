@@ -456,13 +456,21 @@ void tr_panel_poll_peer_probe_result(tr_wl_panel_t *p) {
         p->state.peers_scanning = false;
         if (has_res) {
             merge_probed_peers(&p->state, fresh, fresh_count);
-            if (p->pressed.kind == TR_HIT_PEER_ACTION ||
+            if (
+#ifdef TR_ADDRESS_BOOK
+                p->pressed.kind == TR_HIT_BOOK_ADD ||
+#endif
+                p->pressed.kind == TR_HIT_PEER_ACTION ||
                 p->pressed.kind == TR_HIT_PEER_NAME ||
                 p->pressed.kind == TR_HIT_PEER_ROW) {
                 p->pressed.kind = TR_HIT_NONE;
                 p->pressed.peer_index = -1;
             }
-            if (p->hovered.kind == TR_HIT_PEER_ACTION ||
+            if (
+#ifdef TR_ADDRESS_BOOK
+                p->hovered.kind == TR_HIT_BOOK_ADD ||
+#endif
+                p->hovered.kind == TR_HIT_PEER_ACTION ||
                 p->hovered.kind == TR_HIT_PEER_NAME ||
                 p->hovered.kind == TR_HIT_PEER_ROW) {
                 p->hovered.kind = TR_HIT_NONE;

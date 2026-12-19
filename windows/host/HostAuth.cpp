@@ -1,5 +1,9 @@
 #include <winsock2.h>
 #include "HostInternal.h"
+#include "ManagedMode.h"
+#ifdef TAILREMOTE_ADDRESS_BOOK
+#include "BookHost.h"
+#endif
 #include "WinFs.h"
 #include <iphlpapi.h>
 #include <tlhelp32.h>
@@ -266,6 +270,14 @@ void registerTailnetAuth(http::Server& server, const bool& test, const int& port
         if (!checkBodyLimit(r, res)) {
             return http::Server::HandlerResponse::Handled;
         }
+        if (managedHost() && !hostLocal) {
+#ifdef TAILREMOTE_ADDRESS_BOOK
+            if (book::handled(r, res)) return http::Server::HandlerResponse::Handled;
+#else
+            replyError(res, "Managed access unavailable.", 403);
+            return http::Server::HandlerResponse::Handled;
+#endif
+        }
         return http::Server::HandlerResponse::Unhandled;
     });
 }
@@ -273,6 +285,10 @@ void registerTailnetAuth(http::Server& server, const bool& test, const int& port
 void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig& directCfg,
                         AuthFailures& authFailures) {
     srv.set_pre_routing_handler([&](const Req& r, Res& res) {
+        if (managedHost()) {
+            replyError(res, "Managed host requires Tailscale HTTPS.", 403);
+            return http::Server::HandlerResponse::Handled;
+        }
         DirectConfig cfgCopy;
         {
             std::lock_guard lock(mutex);
