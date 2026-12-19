@@ -80,13 +80,26 @@ final class AppUpdater {
     private var activeCancel: (() -> Void)?
 
     private func resolveInstalledApp() -> InstalledAppBundle? {
-        InstalledAppBundle.resolve(executableURL: executableURLProvider())
+        #if ADDRESS_BOOK
+        // The upstream application does not implement mandatory book access.
+        return nil
+        #else
+        return InstalledAppBundle.resolve(executableURL: executableURLProvider())
+        #endif
+    }
+
+    private var unavailableReason: String {
+        #if ADDRESS_BOOK
+        return "Эта сборка обновляется через подписанный канал TailRemote Book (trbook-update)."
+        #else
+        return "Automatic updates are only available when running from TailRemote.app."
+        #endif
     }
 
     private func requireInstalledApp() throws -> InstalledAppBundle {
         guard let installed = resolveInstalledApp() else {
             throw NSError(domain: "TailRemoteUpdater", code: 10, userInfo: [
-                NSLocalizedDescriptionKey: "Automatic updates are only available when running from TailRemote.app."
+                NSLocalizedDescriptionKey: unavailableReason
             ])
         }
         return installed
@@ -131,7 +144,7 @@ final class AppUpdater {
         }
         guard let installed = resolveInstalledApp() else {
             if manual {
-                let message = "Automatic updates are only available when running from TailRemote.app."
+                let message = unavailableReason
                 state = .idle
                 if showAlerts {
                     showErrorAlert(

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.tailremote.book-update</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/USERNAME/Library/Application Support/TailRemoteUpdater/trbook-update</string>
+    <string>apply</string>
+    <string>https://book.example.ts.net/updates/darwin-arm64.json</string>
+    <string>/Users/USERNAME/Library/Application Support/TailRemoteUpdater/public.key</string>
+    <string>/Users/USERNAME/Library/Application Support/TailRemoteUpdater/state</string>
+    <string>/Users/USERNAME/Applications/TailRemote.app</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>4</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+  <key>AbandonProcessGroup</key><true/>
+</dict>
+</plist>

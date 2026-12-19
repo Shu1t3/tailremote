@@ -11,6 +11,8 @@ import (
 	"strings"
 )
 
+const heartbeatTTL = 90
+
 const deviceSchema = `
 CREATE TABLE devices (
  id TEXT PRIMARY KEY, public_key BLOB NOT NULL UNIQUE,
@@ -50,7 +52,7 @@ const publicDeviceSQL = `SELECT id,name,host,port,platform,version,last_seen,pen
 func scanDevice(row interface{ Scan(...any) error }, now int64) (registeredDevice, error) {
 	var d registeredDevice
 	err := row.Scan(&d.ID, &d.Name, &d.Host, &d.Port, &d.Platform, &d.Version, &d.LastSeen, &d.PendingHost, &d.PendingPort, &d.PINSet, &d.Revoked)
-	d.Online = !d.Revoked && d.LastSeen > 0 && d.LastSeen > now-90
+	d.Online = !d.Revoked && d.LastSeen > 0 && d.LastSeen > now-heartbeatTTL
 	return d, err
 }
 

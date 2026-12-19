@@ -55,6 +55,7 @@ check_book() {
 }
 
 start "$data"
+docker exec "$container" /server diagnostics | grep -q '"staleRegistrations":0'
 curl -fsS "$api/" | grep -q '/app.js'
 for asset in app.js book.js worker.js style.css devices.svg icon.svg; do
   curl -fsS "$api/$asset" >/dev/null

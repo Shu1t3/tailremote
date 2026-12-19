@@ -1,0 +1,36 @@
+name: Windows address book pilot
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Numeric host version (x.y.z)'
+        required: true
+        type: string
+        default: '2.3.1'
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: plugins/address-book/native/go.mod
+          cache-dependency-path: plugins/address-book/native/go.sum
+      - name: Build both configurations, test and verify ZIP
+        shell: pwsh
+        env:
+          PILOT_VERSION: ${{ inputs.version }}
+        run: |
+          $env:CC = 'gcc'
+          if ((gcc -dumpmachine) -notmatch '^x86_64-w64-mingw32') { throw 'Expected MinGW-w64 x64' }
+          ./plugins/address-book/release/windows.ps1 -Version $env:PILOT_VERSION
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tailremote-book-windows-x64-unsigned
+          path: |
+            dist/TailRemote-Book-*-windows-x64.zip
+            dist/TailRemote-Book-*-windows-x64.zip.sha256
+          if-no-files-found: error

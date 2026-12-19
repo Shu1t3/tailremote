@@ -279,6 +279,10 @@ bool tr_update_parse_manifest(const char *json, size_t json_len,
 
 bool tr_update_format_command(const char *latest_version, const char *pkg_url,
                               char *out, size_t cap) {
+#ifdef TR_ADDRESS_BOOK
+    /* Only the signed fork updater may replace a plugin-enabled host. */
+    return false;
+#endif
     if (!out || cap == 0) return false;
     out[0] = '\0';
 
@@ -379,6 +383,10 @@ bool tr_update_launch_terminal(const char *latest_version, const char *pkg_url) 
 
 bool tr_update_fetch(const char *current_version, const atomic_bool *stop_flag,
                      tr_update_info_t *out) {
+#ifdef TR_ADDRESS_BOOK
+    /* Only the signed fork updater may replace a plugin-enabled host. */
+    return false;
+#endif
     if (!out || !current_version || !current_version[0]) return false;
     if (stop_flag && atomic_load(stop_flag)) return false;
 

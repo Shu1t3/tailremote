@@ -50,12 +50,15 @@ func run(ctx context.Context, args []string) error {
 		defer db.Close()
 		return administer(ctx, db, args, time.Now().Unix())
 	}
-	if len(args) == 2 && args[0] == "backup" {
+	if (len(args) == 2 && args[0] == "backup") || (len(args) == 1 && args[0] == "diagnostics") {
 		db, err := openDB(path, false)
 		if err != nil {
 			return err
 		}
 		defer db.Close()
+		if args[0] == "diagnostics" {
+			return diagnostics(ctx, db, time.Now().Unix(), os.Stdout)
+		}
 		return backup(ctx, db, args[1])
 	}
 	if len(args) == 2 && args[0] == "restore" {
@@ -65,7 +68,7 @@ func run(ctx context.Context, args []string) error {
 		return restore(ctx, args[1], path)
 	}
 	if len(args) > 0 && (len(args) != 1 || args[0] != "serve") {
-		return errors.New("usage: server [serve | healthcheck | backup FILE | restore FILE | reset-pin ID | revoke ID | allow-replacement ID | approve-address ID HOST PORT]")
+		return errors.New("usage: server [serve | healthcheck | diagnostics | backup FILE | restore FILE | reset-pin ID | revoke ID | allow-replacement ID | approve-address ID HOST PORT]")
 	}
 	secret, origin := os.Getenv("TAILREMOTE_SERVER_SECRET"), os.Getenv("TAILREMOTE_ORIGIN")
 	if strings.TrimSpace(secret) == "" || len(secret) > 1024 {

@@ -13,6 +13,7 @@ function(tr_address_book_runtime host_target)
     COMMAND "${CMAKE_COMMAND}" -E env CGO_ENABLED=1
             "${TR_BOOK_GO}" build -mod=readonly -trimpath -buildmode=c-shared -o "${dest}/${library}" ./bridge
     COMMAND "${TR_BOOK_GO}" build -mod=readonly -trimpath -o "${dest}/trbook-admin${CMAKE_EXECUTABLE_SUFFIX}" ./admin
+    COMMAND "${TR_BOOK_GO}" build -mod=readonly -trimpath -o "${dest}/trbook-update${CMAKE_EXECUTABLE_SUFFIX}" ./update
     WORKING_DIRECTORY "${CMAKE_CURRENT_FUNCTION_LIST_DIR}"
     COMMENT "Building address book runtime and local administration tool"
     VERBATIM)

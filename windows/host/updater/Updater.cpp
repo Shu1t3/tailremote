@@ -153,6 +153,10 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::wstring& manifestUrlOverride) {
     CheckResult res;
     res.currentVersion = currentVersion();
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    res.error = "Use trbook-update.exe to update TailRemote Book.";
+    return res;
+#endif
 
     std::string body, err;
     const std::wstring url = manifestUrlOverride.empty() ? std::wstring(kManifestUrl) : manifestUrlOverride;
