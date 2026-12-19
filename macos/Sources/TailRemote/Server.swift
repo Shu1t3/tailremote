@@ -10,6 +10,7 @@ struct HostRequest: Sendable {
     let method: String
     let path: String
     let body: Data
+    var deferClientReplacement = false
     let local: Bool
     let direct: Bool
     let directToken: String?
@@ -87,13 +88,16 @@ actor HostHTTPServer {
     typealias Handler = @Sendable (HostRequest) async throws -> HostResponse
     typealias UploadCreator = @Sendable (String, String, String?, String?, Bool, String?) async throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
+    typealias TailscaleProxyVerifier = @Sendable (_ clientIP: String, _ clientPort: UInt16, _ serverPort: UInt16) -> Bool
 
     private static let directCookieName = "tr_direct"
     private static let authWindowSeconds: TimeInterval = 60
     private static let authMaxFailures = 5
+    private static let authMaxTrackedPeers = 256
 
     // Independent of the optional plugin. Missing plugin must not unlock managed hosts.
     private let managed: Bool
+    private let commitManagedSession: (@Sendable (String) async -> Void)?
     #if ADDRESS_BOOK
     private var access: ManagedAccess?
     #if DEBUG
@@ -112,14 +116,18 @@ actor HostHTTPServer {
     private var directConfig = DirectNetworkConfig()
     private var directGeneration: UInt64 = 0
     private var authFailures: [String: [Date]] = [:]
-    private var globalAuthFailures: [Date] = []
 
     private let webRoot: URL
     private let handler: Handler
     private let createUpload: UploadCreator
     private let downloadLookup: DownloadLookup
     private let appleTouchIconProvider: (@Sendable () -> Data?)?
+    private let tailscaleProxyVerifier: TailscaleProxyVerifier
+    nonisolated let localKey: String
+    private let localKeyURL: URL?
+    private var persistedLocalKey = false
     private var remoteOrigin: String?
+    private var remoteAvailable = false
 
     /// Thread-safe lazily-cached 180×180 PNG rendered once from `TailRemote.icns` in the app bundle.
     static let cachedAppleTouchIconPNG: Data? = {
@@ -166,10 +174,17 @@ actor HostHTTPServer {
         downloadLookup: @escaping DownloadLookup,
         appleTouchIconProvider: (@Sendable () -> Data?)? = nil,
         pacer: HTTPTransferPacer = .shared,
+        commitManagedSession: (@Sendable (String) async -> Void)? = nil,
         managementMarker: URL = SettingsStore.defaultURL.appendingPathExtension("managed"),
-        closeManagedSession: (@Sendable (String) async -> Void)? = nil
+        closeManagedSession: (@Sendable (String) async -> Void)? = nil,
+        tailscaleProxyVerifier: @escaping TailscaleProxyVerifier = {
+            TailscaleProxyPeer.isTrustedLoopbackProxy(clientIP: $0, clientPort: $1, serverPort: $2)
+        },
+        localKey: String = LocalKeyStore.generateKey(),
+        localKeyURL: URL? = nil
     ) {
         var info = stat()
+        self.commitManagedSession = commitManagedSession
         managed = lstat(managementMarker.path, &info) == 0 || errno != ENOENT
         #if ADDRESS_BOOK
         access = managed ? closeManagedSession.map { ManagedAccess(close: $0) } : nil
@@ -181,14 +196,22 @@ actor HostHTTPServer {
         self.createUpload = createUpload
         self.downloadLookup = downloadLookup
         self.appleTouchIconProvider = appleTouchIconProvider
+        self.tailscaleProxyVerifier = tailscaleProxyVerifier
+        self.localKey = localKey
+        self.localKeyURL = localKeyURL
     }
 
     func setRemoteURL(_ url: URL?) async {
+        remoteAvailable = url != nil
         guard remoteOrigin != url?.absoluteString else { return }
         remoteOrigin = url?.absoluteString
         #if ADDRESS_BOOK
         await access?.revokeAll()
         #endif
+    }
+
+    func markRemoteUnavailable() {
+        remoteAvailable = false
     }
     func waitUntilListening() async throws { try await listener.waitUntilListening() }
 
@@ -206,9 +229,23 @@ actor HostHTTPServer {
         directConfig.enabled = false
         await stopDirect()
         await listener.stop()
+        if persistedLocalKey, let localKeyURL {
+            LocalKeyStore.remove(at: localKeyURL, matching: localKey)
+            persistedLocalKey = false
+        }
     }
 
     func run() async throws {
+        if let localKeyURL {
+            try LocalKeyStore.write(localKey, to: localKeyURL)
+            persistedLocalKey = true
+        }
+        defer {
+            if persistedLocalKey, let localKeyURL {
+                LocalKeyStore.remove(at: localKeyURL, matching: localKey)
+                persistedLocalKey = false
+            }
+        }
         try await listener.run { request in await self.httpResponse(to: request) }
     }
 
@@ -294,11 +331,29 @@ actor HostHTTPServer {
               let host = headers["host"] else {
             return .error("Private connection required.", status: 403)
         }
-        let localAuthority = await listeningPort.map { "127.0.0.1:\($0)" }
-        let local = host == localAuthority && headers["x-forwarded-for"] == nil
+        let boundPort = await listeningPort
+        let localAuthority = boundPort.map { "127.0.0.1:\($0)" }
+        let localSecretOk = !localKey.isEmpty
+            && headers["x-tailremote-local"].map { DirectNetworkConfig.constantTimeEqual($0, localKey) } == true
+        let local = host == localAuthority && headers["x-forwarded-for"] == nil && localSecretOk
         let origin = (local ? "http://" : "https://") + host
-        guard local || (origin == remoteOrigin && headers["x-forwarded-for"] != nil) else {
+        let isVerifiedRemote = !local
+            && origin == remoteOrigin
+            && headers["x-forwarded-for"] != nil
+            && boundPort.map { tailscaleProxyVerifier(request.clientIP, request.clientPort, $0) } == true
+        guard local || isVerifiedRemote else {
             return .error("Unknown host.", status: 403)
+        }
+        if !local && !remoteAvailable {
+            if request.path.hasPrefix("/api/") && request.method != "GET",
+               !originMatches(headers["origin"], expected: origin) {
+                return .error("Open this action from TailRemote.", status: 403)
+            }
+            return .error(
+                TSAccess.AccessError.reconnecting.errorDescription ?? "Tailscale is reconnecting...",
+                status: 503,
+                extraHeaders: ["Retry-After": "5"]
+            )
         }
 
         if managed && !local {
@@ -478,16 +533,10 @@ actor HostHTTPServer {
         let now = Date()
         let recentPeer = (authFailures[peerIP] ?? []).filter { now.timeIntervalSince($0) < Self.authWindowSeconds }
         authFailures[peerIP] = recentPeer.isEmpty ? nil : recentPeer
-        globalAuthFailures = globalAuthFailures.filter { now.timeIntervalSince($0) < Self.authWindowSeconds }
 
-        var oldest: Date?
-        if recentPeer.count >= Self.authMaxFailures, let first = recentPeer.first {
-            oldest = first
+        guard recentPeer.count >= Self.authMaxFailures, let oldest = recentPeer.first else {
+            return nil
         }
-        if globalAuthFailures.count >= Self.authMaxFailures, let first = globalAuthFailures.first {
-            oldest = oldest.map { min($0, first) } ?? first
-        }
-        guard let oldest else { return nil }
         let remaining = Int(ceil(Self.authWindowSeconds - now.timeIntervalSince(oldest)))
         return max(1, min(Int(Self.authWindowSeconds), remaining))
     }
@@ -505,21 +554,27 @@ actor HostHTTPServer {
 
     private func recordAuthFailure(_ peerIP: String) {
         let now = Date()
+        if authFailures[peerIP] == nil && authFailures.count >= Self.authMaxTrackedPeers {
+            for (ip, stamps) in authFailures {
+                let kept = stamps.filter { now.timeIntervalSince($0) < Self.authWindowSeconds }
+                authFailures[ip] = kept.isEmpty ? nil : kept
+            }
+            if authFailures.count >= Self.authMaxTrackedPeers,
+               let oldestIP = authFailures.min(by: { ($0.value.last ?? .distantPast) < ($1.value.last ?? .distantPast) })?.key {
+                authFailures.removeValue(forKey: oldestIP)
+            }
+        }
         var recent = (authFailures[peerIP] ?? []).filter { now.timeIntervalSince($0) < Self.authWindowSeconds }
         recent.append(now)
         authFailures[peerIP] = recent
-        globalAuthFailures = globalAuthFailures.filter { now.timeIntervalSince($0) < Self.authWindowSeconds }
-        globalAuthFailures.append(now)
     }
 
     private func clearAuthFailures(_ peerIP: String) {
         authFailures[peerIP] = nil
-        globalAuthFailures.removeAll()
     }
 
     private func clearAllAuthFailures() {
         authFailures.removeAll()
-        globalAuthFailures.removeAll()
     }
 
     private func handleDirectAuth(_ request: HTTPRequest, peerIP: String) async -> HostResponse {
@@ -752,7 +807,7 @@ actor HostHTTPServer {
                 if managed && !local {
                     let cookie = request.headers["cookie"]
                     // Reading the request body may have outlived the grant.
-                    guard let access, origin == remoteOrigin,
+                    guard let access, remoteAvailable, origin == remoteOrigin,
                           await access.authorize(cookie: cookie, method: input.method, path: input.path, origin: origin)
                     else { return .error("Managed access expired.", status: 403) }
                     if input.path == "/api/status" {
@@ -766,7 +821,9 @@ actor HostHTTPServer {
                             return .error("Managed offer denied.", status: 403)
                         }
                         do {
-                            let answer = try await handler(input)
+                            var offer = input
+                            offer.deferClientReplacement = true
+                            let answer = try await handler(offer)
                             guard answer.status == 200 else {
                                 await access.expire(grant)
                                 return answer
@@ -776,6 +833,7 @@ actor HostHTTPServer {
                                 await access.expire(grant)
                                 return .error("Managed access expired.", status: 403)
                             }
+                            await commitManagedSession?(id)
                             return answer
                         } catch {
                             await access.expire(grant)

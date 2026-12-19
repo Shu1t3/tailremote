@@ -68,9 +68,9 @@
 
 | Платформа | Требования | Прямая ссылка |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.52 МБ) · [Зеркало R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.49 МБ) · [Переносная версия .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [Зеркало R2](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Omarchy** | Arch Linux · Hyprland (x86_64) | [Arch `.pkg.tar.zst`](https://github.com/LewisOrton/tailremote/releases/latest) (262 КБ) · `pacman -U tailremote-*.pkg.tar.zst` |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.54 МБ) · [Зеркало R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.52 МБ) · [Переносная версия .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [Зеркало R2](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **Omarchy** | Arch Linux · Hyprland (x86_64) | [Arch `.pkg.tar.zst`](https://github.com/LewisOrton/tailremote/releases/latest) (272 КБ) · `pacman -U tailremote-*.pkg.tar.zst` |
 
 1. **Установите хост** на компьютер, которым хотите управлять.
    - В macOS перетащите **TailRemote.app** в `/Applications` и разрешите запись экрана (**Screen Recording**) и использование функций универсального доступа (**Accessibility**).
@@ -88,7 +88,7 @@
 | | **TailRemote** | TeamViewer / AnyDesk | RustDesk | Parsec | Moonlight + Sunshine |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Просмотр в браузере без приложения** | **Да, в любом браузере** | Веб (аккаунт / облако) | Веб (Pro / предварительная версия) | Нет | Нет |
-| **Размер пакета хоста** | **0,52 МБ** macOS / **0,49 МБ** Windows / **262 КБ** Omarchy | ~100–200 МБ и более | ~20–40 МБ | ~25–70 МБ | ~40–100 МБ и более |
+| **Размер пакета хоста** | **0,54 МБ** macOS / **0,52 МБ** Windows / **272 КБ** Omarchy | ~100–200 МБ и более | ~20–40 МБ | ~25–70 МБ | ~40–100 МБ и более |
 | **Без облака поставщика и платных ограничений** | **Да** (AGPL-3.0, Tailscale / LAN) | Нет (оплата / всплывающие окна) | Собственный сервер или ретранслятор | Аккаунт / платный Warp | **Да** (LAN / VPN) |
 | **Аппаратное кодирование HEVC до 120 кадров/с** | **Да** | Нет (частота кадров для офисных задач) | Частично | **Да** | **Да** |
 | **Виртуальный дисплей и подстройка под экран** | **Да** (встроенная поддержка / установка VDD в 1 клик) | Ограниченно / платно | Ручная настройка | Платно (Warp) | Ручная настройка |
@@ -124,8 +124,8 @@
 
 <br />
 
-- **Собственный движок WebRTC на C**. Компактный стек [`TailRTC`](tailrtc/README.md) на C11 заменяет многомегабайтную библиотеку Google `libwebrtc`. Он поддерживает аппаратное кодирование HEVC/H.264 (`VideoToolbox`, NVENC, AMF, QuickSync, VA-API), звук Opus (Apple `AudioToolbox` в macOS, встроенный `TailOpus` в Windows и Linux), контроль перегрузки сети и каналы данных. Подписанный `.dmg` для macOS занимает **0,52 МБ**.
-- **Нативные хосты** напрямую используют API операционной системы. В macOS это AppKit и `Network.framework`, в Windows — Win32/Direct2D и Winsock2 (установщик 0,49 МБ). В Omarchy (`Arch Linux · Hyprland`, пакет `.pkg.tar.zst` размером 262 КБ) интерфейс Wayland Hub написан на C11. За звук отвечает PipeWire, за ввод и буфер обмена — Wayland. Поддерживаются автоматическое пробуждение дисплея, запрет перехода в спящий режим и Wake-on-LAN. Хосты обходятся без WebView, FFmpeg и дополнительных DLL среды выполнения.
+- **Собственный движок WebRTC на C**. Компактный стек [`TailRTC`](tailrtc/README.md) на C11 заменяет многомегабайтную библиотеку Google `libwebrtc`. Он поддерживает аппаратное кодирование HEVC/H.264 (`VideoToolbox`, NVENC, AMF, QuickSync, VA-API), звук Opus (Apple `AudioToolbox` в macOS, встроенный `TailOpus` в Windows и Linux), контроль перегрузки сети и каналы данных. Подписанный `.dmg` для macOS занимает **0,54 МБ**.
+- **Нативные хосты** напрямую используют API операционной системы. В macOS это AppKit и `Network.framework`, в Windows — Win32/Direct2D и Winsock2 (установщик 0,52 МБ). В Omarchy (`Arch Linux · Hyprland`, пакет `.pkg.tar.zst` размером 272 КБ) интерфейс Wayland Hub написан на C11. За звук отвечает PipeWire, за ввод и буфер обмена — Wayland. Поддерживаются автоматическое пробуждение дисплея, запрет перехода в спящий режим и Wake-on-LAN. Хосты обходятся без WebView, FFmpeg и дополнительных DLL среды выполнения.
 - **Управление с компьютера и сенсорного экрана**. В macOS и Windows приложение открывается в окне без рамки, в Omarchy используется нативный интерфейс Wayland Hub. На телефонах и планшетах доступны плавный локальный курсор, плавающие элементы управления с перетаскиванием одним пальцем, клавиши-модификаторы для выбранной ОС (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`), режимы трансляции **`Maxxing`** и **`Data Saver`**, а также передача файлов перетаскиванием (**Downloads**, **Desktop**, **Clipboard**).
 - **Виртуальные дисплеи и удалённая разблокировка**. На Mac без монитора можно создать виртуальный дисплей HiDPI, в Windows — установить подписанный драйвер виртуального дисплея в один клик, а в Omarchy — использовать виртуальные дисплеи Hyprland (`--headless`). Дополнительная локальная фоновая служба позволяет удалённо разблокировать экран и подтверждать запросы UAC.
 
@@ -144,7 +144,7 @@
 <details>
 <summary>Подробные результаты сравнения TailRTC и libwebrtc</summary>
 
-| Нагрузка (Apple M3 Pro, Release) | TailRTC | Google libwebrtc | Разница |
+| Нагрузка (Apple M3 Pro, Release) | TailRTC | Google libwebrtc M158 | Разница |
 | --- | ---: | ---: | ---: |
 | 1440p120 HEVC · p99 в стабильном режиме (120,3 кадр/с, 0 против 20 пропусков) | **11,7 мс** | 87,3 мс | **-87%** |
 | 1440p120 HEVC · p99 за весь тест (351/351 против 341/361 декодировано) | **33,4 мс** | 159,8 мс | **-79%** |
@@ -152,8 +152,8 @@
 | 1440p60 смена скорости 20→4→15 Мбит/с · p95 (139 против 2 930 пропусков) | **126 мс** | 1 723 мс | **-92%** |
 | 1440p60 H.264 локальная сеть без помех (0 пропусков) | **60,0 кадр/с** | 0,5 кадр/с | **120×** |
 | 1440p60 · потери 3% + 80 мс RTT (0 потерь в очереди) | **39,6 кадр/с** | 4,8 кадр/с | **8,2×** |
-| 79,8 КиБ упорядоченная доставка по DataChannel (SCTP) | **26,9 мс** | 30,3 мс | **-11%** |
-| Размер файла (подписанный `.dmg` против `WebRTC.framework`) | **0,49 МБ** | 12,1 МиБ | **-96%** |
+| 79,8 КиБ упорядоченная доставка по DataChannel (SCTP) | **24,9 мс** | 27,0 мс | **-8%** |
+| Размер файла (сжатый подписанный `.dmg` и несжатый `WebRTC.framework` для arm64) | **0,49 МБ** | 12,1 МиБ | **-96%** |
 
 </details>
 

@@ -1,4 +1,4 @@
-"""Run in isolated Linux CI with a disposable HOME and no published ports."""
+"""Run as UID 0 (test Tailscale proxy) in isolated Linux CI with a disposable HOME and no published ports."""
 from contextlib import contextmanager
 import base64
 import pty
@@ -129,14 +129,29 @@ def live_check(server, admin):
 if len(sys.argv) != 3:
     raise SystemExit("usage: boundary.py <without-module/tailremote> <with-module/tailremote>")
 
-with tempfile.TemporaryDirectory() as directory:
-    tmp = Path(directory)
-    env = dict(os.environ, XDG_CONFIG_HOME=directory, XDG_RUNTIME_DIR=directory, HOME=directory, PATH=directory + ":/usr/bin:/bin")
-    ts = tmp / "tailscale"
-    ts.write_text("""#!/bin/sh
+@contextmanager
+def mock_tailscale():
+    # Upstream accepts only root-owned Tailscale binaries in trusted directories.
+    if os.getuid() != 0 or not Path("/.dockerenv").exists():
+        raise SystemExit("Run in a disposable Docker container as root, without Tailscale")
+    ts = Path("/usr/local/bin/tailscale")
+    if any(Path(path).exists() for path in ("/usr/bin/tailscale", "/bin/tailscale")):
+        raise SystemExit("Use a container without Tailscale")
+    with ts.open("x") as stub:
+        stub.write("""#!/bin/sh
 echo '{"BackendState":"Running","Self":{"DNSName":"pc.example.ts.net.","HostName":"pc","TailscaleIPs":["100.64.0.1"]}}'
 """)
-    ts.chmod(0o700)
+    try:
+        ts.chmod(0o700)
+        yield
+    finally:
+        ts.unlink()
+
+
+with tempfile.TemporaryDirectory() as directory, mock_tailscale():
+    tmp = Path(directory)
+    env = dict(os.environ, XDG_CONFIG_HOME=directory, XDG_RUNTIME_DIR=directory, HOME=directory, PATH="/usr/bin:/bin")
+    env.pop("TAILREMOTE_SETTINGS_PATH", None)
     (tmp / "index.html").write_text("<script>viewer()</script>")
     state = tmp / "tailremote/address-book-host"
     state.mkdir(parents=True, mode=0o700)
@@ -147,7 +162,10 @@ echo '{"BackendState":"Running","Self":{"DNSName":"pc.example.ts.net.","HostName
         shutil.copy(binary, exe)
         marker.touch()
         with host(exe) as request:
-            assert request("/api/status", {})[0] == 200
+            assert request("/api/status", {})[0] == 403
+            key = (tmp / "tailremote/local.key").read_text().strip()
+            assert request("/api/status", {"X-TailRemote-Local": key})[0] == 200
+            assert request("/api/status", dict(remote, **{"X-TailRemote-Local": key}))[0] == 403
             assert request("/api/status")[0] == 403
             assert request("/")[0] == 403
             assert request("/api/managed/begin", remote, "POST")[0] == 403

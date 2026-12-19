@@ -95,7 +95,7 @@ struct Boundary {
                 closeManagedSession: { id in
                     check(id, "mine")
                     await closed.record()
-                })
+                }, tailscaleProxyVerifier: { _, _, _ in true })
             #if ADDRESS_BOOK
             await instance.installTestAccess(ManagedAccess(testPortal: "https://book.example.ts.net", post: { action, _ in
                 let expires = Int(Date().timeIntervalSince1970) + 120
@@ -123,7 +123,11 @@ struct Boundary {
         try await restart()
         let remote = ["host": "host.example.ts.net:7443", "x-forwarded-for": "100.64.0.9",
                       "origin": "https://host.example.ts.net:7443"]
-        check(try request("/api/status").status, 200)
+        check(try request("/api/status").status, 403)
+        check(try request("/api/status", headers: ["x-tailremote-local":server.localKey]).status, 200)
+        await server.markRemoteUnavailable()
+        check(try request("/api/status", headers:remote).status, 503)
+        await server.setRemoteURL(URL(string:"https://host.example.ts.net:7443"))
         for path in ["/", "/display/1"] {
             let page = try request(path, headers: remote)
             require(false == String(decoding: page.body, as: UTF8.self).contains("__trInitialStatus"))
