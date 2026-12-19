@@ -17,6 +17,25 @@ inline const std::wstring& bookDirectory() {
     }();
     return path;
 }
+// The original v1 marker is empty. Unknown versions and unreadable
+// policies never start either legacy listener, even in an unbundled host.
+inline bool independentHost() {
+    static const bool independent = [] {
+        if (bookDirectory().empty()) return true;
+        WIN32_FILE_ATTRIBUTE_DATA attrs{};
+        const auto missing = [] {
+            const DWORD err = GetLastError();
+            return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+        };
+        auto path = bookDirectory() + L"\\server-v2";
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attrs) || !missing()) return true;
+        path = bookDirectory() + L"\\managed";
+        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attrs)) return !missing();
+        return attrs.nFileSizeLow != 0 || attrs.nFileSizeHigh != 0 ||
+               (attrs.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
+    }();
+    return independent;
+}
 inline bool managedHost() {
     static const bool required = [] {
         if (bookDirectory().empty()) return true;

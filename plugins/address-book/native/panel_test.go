@@ -62,3 +62,22 @@ func TestViewerMatchesMac(t *testing.T) {
 		t.Fatal("host login pages have diverged")
 	}
 }
+
+func TestIndependentPanelOnlyOpensMatchedIDs(t *testing.T) {
+	const id = "000012345678"
+	e := entry{ID: "entry", DeviceID: "machine", PublicID: id, Endpoint: Endpoint{"https", "other.example.org", 7443}}
+	p := panel{serverView: true, session: session{Server: "https://book.example.org"}, snapshot: &snapshot{Entries: map[string]entry{"entry": e}, Devices: map[string]device{}}}
+	for _, tc := range []struct {
+		public                  string
+		offline, revoked, allow bool
+	}{
+		{id, false, false, true}, {"000012345679", false, false, false}, {id, true, false, false}, {id, false, true, false},
+	} {
+		p.offline = tc.offline
+		p.snapshot.Devices["machine"] = device{Mode: "server", PublicID: tc.public, PinSet: true, State: "online", Revoked: tc.revoked}
+		rows := p.rows(id, false)
+		if strings.Contains(rows, "other.example.org") || strings.Contains(rows, p.Server+"/#connect="+id) != tc.allow {
+			t.Fatal(rows)
+		}
+	}
+}

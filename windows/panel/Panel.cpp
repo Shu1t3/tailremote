@@ -1,4 +1,8 @@
 #include "PanelState.h"
+#ifdef TAILREMOTE_ADDRESS_BOOK
+#include "ManagedMode.h"
+namespace panel_ui { void showBook(); }
+#endif
 
 namespace panel_ui {
 
@@ -475,6 +479,15 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     INITCOMMONCONTROLSEX cc{sizeof cc, ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&cc);
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    if (!panel::isIsolated() && host_detail::independentHost()) {
+        dpi = GetDpiForSystem();
+        panel_ui::showBook();
+        CoUninitialize();
+        CloseHandle(mutex);
+        return 0;
+    }
+#endif
     WNDCLASSW wc{};
     wc.lpfnWndProc = proc;
     wc.hInstance = instance;

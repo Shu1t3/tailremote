@@ -15,14 +15,14 @@ import (
 
 type folder struct{ ID, ParentID, Name string }
 type entry struct {
-	ID, Name, FolderID, DeviceID string
-	Tags                         []string
+	ID, Name, FolderID, DeviceID, PublicID string
+	Tags                                   []string
 	Endpoint
 }
 type device struct {
-	ID, Host, PendingHost   string
-	Port                    int
-	Online, PinSet, Revoked bool
+	ID, Host, PendingHost, Mode, State, PublicID string
+	Port                                         int
+	Online, PinSet, Revoked                      bool
 }
 type page struct {
 	Cursor                         int64
@@ -47,9 +47,10 @@ type panel struct {
 	sync.Mutex
 	dir string
 	session
-	snapshot  *snapshot
-	favorites map[string]bool
-	offline   bool
+	snapshot   *snapshot
+	favorites  map[string]bool
+	offline    bool
+	serverView bool
 }
 
 func (p *panel) file(kind string) string {
@@ -134,8 +135,15 @@ func (p *panel) login(server, secret string) error {
 func (p *panel) fetch() error {
 	now := time.Now().Unix()
 	ttl := min(int64(86400), p.ExpiresAt-now)
+	if p.serverView {
+		ttl = 0
+	}
 	get := func(path string, dst any) (response, error) {
-		meta, err := p.api().request("GET", path, nil, dst)
+		version := "/api/v1/"
+		if p.serverView {
+			version = "/api/v2/"
+		}
+		meta, err := p.api().wire("GET", version+path, nil, dst)
 		if meta.status == 401 {
 			p.clear()
 			return meta, errLogin
@@ -143,7 +151,9 @@ func (p *panel) fetch() error {
 		if meta.status != 0 && meta.status < 500 {
 			ttl = min(ttl, meta.ttl)
 			if ttl <= 0 {
-				os.Remove(p.file("cache"))
+				if !p.serverView {
+					os.Remove(p.file("cache"))
+				}
 				if p.snapshot != nil {
 					p.snapshot.Until = 0
 				}
@@ -218,7 +228,7 @@ func (p *panel) fetch() error {
 	s.Until = now + ttl
 	p.snapshot = s
 	p.offline = false
-	if ttl > 0 && changed {
+	if !p.serverView && ttl > 0 && changed {
 		if p.writeCache() != nil {
 			os.Remove(p.file("cache"))
 		}
@@ -261,10 +271,25 @@ func (p *panel) rows(query string, favoritesOnly bool) string {
 		if favoritesOnly && !r.Favorite {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToLower(strings.Join([]string{e.Name, e.Host, r.Folder, strings.Join(e.Tags, " ")}, " ")), query) {
+		if query != "" && !strings.Contains(strings.ToLower(strings.Join([]string{e.Name, e.Host, e.PublicID, r.Folder, strings.Join(e.Tags, " ")}, " ")), query) {
 			continue
 		}
-		if e.DeviceID != "" {
+		if p.serverView {
+			// Independent panels only launch the authenticated portal. Even a
+			// malformed snapshot containing an endpoint must not open it directly.
+			if !publicID.MatchString(e.PublicID) {
+				continue
+			}
+			r.URL = ""
+			r.Address = "ID " + e.PublicID
+			d, ok := s.Devices[e.DeviceID]
+			if ok && d.Mode == "server" && d.PublicID == e.PublicID && !p.offline {
+				r.Status = d.State
+				if d.State == "online" && d.PinSet && !d.Revoked {
+					r.URL = p.Server + "/#connect=" + e.PublicID
+				}
+			}
+		} else if e.DeviceID != "" {
 			d, ok := s.Devices[e.DeviceID]
 			switch {
 			case p.offline || !ok:
@@ -323,7 +348,12 @@ func (p *panel) call(op, a, b string) (string, error) {
 			p.favorites = map[string]bool{}
 		}
 	}
-	if op == "list" {
+	if op == "list" || op == "list2" {
+		if p.serverView != (op == "list2") {
+			p.serverView = op == "list2"
+			p.snapshot = nil
+			p.offline = true
+		}
 		if err := p.fetch(); err != nil {
 			p.offline = true
 			if !errors.Is(err, errOffline) || p.snapshot == nil {
@@ -333,10 +363,12 @@ func (p *panel) call(op, a, b string) (string, error) {
 	}
 	if p.offline && p.snapshot != nil && p.snapshot.Until <= time.Now().Unix() {
 		p.snapshot = nil
-		os.Remove(p.file("cache"))
+		if !p.serverView {
+			os.Remove(p.file("cache"))
+		}
 	}
 	switch op {
-	case "list", "filter":
+	case "list", "list2", "filter":
 		if p.snapshot == nil {
 			return "", errOffline
 		}
@@ -352,6 +384,9 @@ func (p *panel) call(op, a, b string) (string, error) {
 		}
 		return "OK", save(p.file("favorites"), p.favorites)
 	case "add":
+		if p.serverView {
+			return "", errDenied
+		}
 		if p.offline && p.snapshot != nil {
 			return "", errOffline
 		}

@@ -9,6 +9,7 @@ if [[ $(docker image inspect -f '{{.Id}}' "$previous") == "$(docker image inspec
 fi
 container=
 rollback=
+transition=
 data=$(docker volume create)
 stop() {
   if [[ -n "$container" ]]; then
@@ -19,7 +20,7 @@ stop() {
 }
 cleanup() {
   if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null || true; fi
-  docker volume rm "$data" ${rollback:+"$rollback"} >/dev/null
+  docker volume rm "$data" ${rollback:+"$rollback"} ${transition:+"$transition"} >/dev/null
 }
 trap cleanup EXIT
 export TAILREMOTE_SERVER_SECRET=123456 TAILREMOTE_ORIGIN=https://migration.example.test
@@ -65,6 +66,29 @@ original=$(snapshot)
 [[ "$original" == *'"host":"before.example.test"'* ]]
 docker exec "$container" /server backup /data/before.db
 stop
+
+if [[ ${3:-} == --transition ]]; then
+  transition=$(docker volume create)
+  docker run --rm --network none "${options[@]}" -v "$transition:/data" -v "$data:/old:ro" \
+    "$candidate" transition /old/before.db
+  start "$candidate" "$transition"
+  session 401
+  login
+  session 200
+  [[ "$(snapshot)" == "$original" ]] || { echo "Book changed during transition" >&2; exit 1; }
+  docker exec "$container" /server backup /data/latest.db
+  stop
+  rollback=$(docker volume create)
+  docker run --rm --network none "${options[@]}" -v "$rollback:/data" -v "$data:/old:ro" \
+    -v "$transition:/new:ro" "$candidate" rollback /old/before.db /new/latest.db
+  start "$previous" "$rollback"
+  session 401
+  login
+  session 200
+  [[ "$(snapshot)" == "$original" ]] || { echo "Book changed during rollback" >&2; exit 1; }
+  echo "Isolated transition and rollback on fresh volumes, book and revoked sessions OK"
+  exit 0
+fi
 
 start "$candidate" "$data"
 session 200

@@ -4,6 +4,7 @@
 #include "ManagedMode.h"
 #ifdef TAILREMOTE_ADDRESS_BOOK
 #include "BookHost.h"
+#include "BookServer.h"
 #endif
 #include "DisplayModes.h"
 #include "Firewall.h"
@@ -67,6 +68,14 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
     } localKeyCleanup{persistLocalKey, state.localKey, localKeyOverride};
     state.web = std::move(web);
+    if (!test && independentHost()) {
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        return book::serveIndependent(state, quitting, errOut);
+#else
+        if (errOut) *errOut = "Managed server mode requires the address book plugin";
+        return false;
+#endif
+    }
     state.directCfg = test ? DirectConfig{} : loadDirectConfig();
     if (!test && state.directCfg.enabled && state.directCfg.token.empty()) {
         state.directCfg.token = generateDirectToken();

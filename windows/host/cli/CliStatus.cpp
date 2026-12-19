@@ -1,4 +1,5 @@
 #include "CliInternal.h"
+#include "ManagedMode.h"
 #include "DirectNetwork.h"
 #include "Tailnet.h"
 #include "media/VirtualDisplayPolicy.h"
@@ -17,6 +18,7 @@ struct PeerDiscovery {
 
 PeerDiscovery discoverPeerLines() {
     PeerDiscovery out;
+    if (host_detail::independentHost()) return out;
     auto res = readTailnet();
     if (!res.ok()) {
         out.error = res.error.empty() ? "Could not query Tailscale." : res.error;
@@ -59,6 +61,10 @@ std::string windowsVersionString() {
 
 int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     auto status = statusDoc.root();
+    if (auto info = status.str("serverStatus"); !info.empty()) {
+        std::fprintf(stdout, "%s\n", info.c_str());
+        return 0;
+    }
     std::string url = status.str("url");
     std::string netErr = status.str("networkError");
     auto updateObj = status["update"];

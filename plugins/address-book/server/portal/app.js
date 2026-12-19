@@ -116,7 +116,7 @@ function render() {
     viewerChecked = true;
     book.request('capabilities').then(({serverMode}) => {
       $('byId').hidden = !book.online || !serverMode?.connectById;
-      if (!$('byId').hidden && /^#probe=[0-9]{12}$/.test(location.hash)) {
+      if (!$('byId').hidden && /^#(?:probe|connect)=[0-9]{12}$/.test(location.hash)) {
         location.replace('/viewer/' + location.hash);
       }
     }).catch(() => { viewerChecked = false; });
@@ -474,7 +474,7 @@ $('approve').onsubmit = async event => {
   } finally { button.disabled = false; }
 };
 window.addEventListener('hashchange', () => {
-  if (approving || location.hash.startsWith('#access=') || location.hash.startsWith('#probe=')) location.reload();
+  if (approving || location.hash.startsWith('#access=') || /^#(?:probe|connect)=/.test(location.hash)) location.reload();
 });
 
 $('auth').onsubmit = async event => {

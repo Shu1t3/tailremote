@@ -129,6 +129,26 @@ struct BookAPI {
         ])
     }
 
+    func legacyEndpoint(id: String, secret: String) async throws -> URL {
+        let session = try await login(secret)
+        let endpoint: URL
+        do {
+            struct Registry: Decodable { let devices: [BookDevice] }
+            let (data, _) = try await request("devices", cookie: session.cookie)
+            let devices = try JSONDecoder().decode(Registry.self, from: data).devices.filter { $0.id == id }
+            guard devices.count == 1, let device = devices.first, !device.revoked, device.pinSet,
+                  device.pendingHost == nil, device.host.hasSuffix(".ts.net"), (1...65535).contains(device.port),
+                  let url = URL(string: "https://\(device.host):\(device.port)"), url.host == device.host, url.port == device.port
+            else { throw DeviceError.rejected("migration_unavailable") }
+            endpoint = url
+        } catch {
+            try? await logout(session.cookie)
+            throw error
+        }
+        try await logout(session.cookie)
+        return endpoint
+    }
+
     func refresh(_ previous: DirectorySnapshot, session: BookSession) async throws -> DirectorySnapshot {
         var result = previous
         var ttl = 86400

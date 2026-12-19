@@ -10,6 +10,7 @@
    Arguments after op and dir:
      login  a=server HTTPS origin b=secret       -> OK
      list   a=query(optional) b="1" favorites only -> JSON below (network sync)
+     list2  same as list, independent Windows panel, API v2 ID targets only, no disk cache
      filter a=query b="1" favorites only -> same, memory/cache only
      favorite a=entry id (toggle) -> OK
      add a=name b=absolute http(s) URL -> OK

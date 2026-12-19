@@ -1,13 +1,42 @@
 # Локальный пилот TailRemote Book
 
-База форка — TailRemote 2.3.1, апстрим `fcf3144`, слияние `76f3117`. Для этапа 6 использовались API 1.4.0 и SQLite версии 4. Для [нового пилота macOS](../README.md#mac-без-tailscale) используйте [комплект 7.5](../deploy/independent/README.md) со схемой 5 и API v2. Публикация Docker, раздача обновлений и установка на пилотных компьютерах отложены до отдельных испытаний. Установщики из основного проекта не поддерживают обязательный контроль форка.
+База этапа 6 — TailRemote 2.3.1, апстрим `fcf3144`, слияние `76f3117`. Для этапа 6 использовались API 1.4.0 и SQLite версии 4. Для [пилота macOS](../README.md#mac-без-tailscale) и [Windows на базе 2.3.2](windows.md#серверный-режим-без-tailscale) используйте [комплект 7.7](../deploy/independent/README.md) со схемой 5 и API v2. Публикация Docker, раздача обновлений и установка на пилотных компьютерах отложены до отдельных испытаний. Установщики из основного проекта не поддерживают обязательный контроль форка.
 
 ## Локальные пакеты
 
 - На Apple Silicon выполните из корня проекта `./plugins/address-book/release/macos.sh`. В `dist/book` появятся ZIP приложения, `trbook-update`, сценарий замены и контрольные суммы. Сборка использует штатный TailRTC и локальную подпись ad hoc. Для автоматической установки нужен отдельный пакет с Developer ID. См. [проверки macOS](macos.md).
 - На Linux при настройке CMake добавьте `-DTAILREMOTE_ADDRESS_BOOK=ON -DTAILREMOTE_VERSION=2.3.1 -DCMAKE_BUILD_TYPE=Release`. Затем выполните [упаковку Linux](linux.md) на целевой архитектуре. Наличие PipeWire и кодеков зависит от окружения сборки.
 - На Windows x64 выполните [проверку и сборку ZIP](windows.md) в PowerShell 7. Отдельный сценарий GitHub Actions `Windows address book pilot` допускает ручную проверку MSVC без создания релиза.
-- Для [сервера](../deploy/README.md) используйте Docker. Локальный архив образов можно перенести командой `docker image save -o server-stage6.tar tailremote-server:stage6-arm64 tailremote-server:stage6-amd64`. Для загрузки выполните `docker image load -i server-stage6.tar`, укажите в .env соответствующий тег. Сначала проведите [репетицию обновления и отката](../deploy/upgrade.md).
+- Для независимого сервера используйте [единый Compose](../deploy/independent/README.md) и команды ниже. Для [прежнего сервера](../deploy/README.md) используйте Docker. Локальный архив образов можно перенести командой `docker image save -o server-stage6.tar tailremote-server:stage6-arm64 tailremote-server:stage6-amd64`. Для загрузки выполните `docker image load -i server-stage6.tar`, укажите в .env соответствующий тег. Сначала проведите [репетицию обновления и отката](../deploy/upgrade.md).
+
+## Подпись локального пилота
+
+Сборки формируют архив, .sha256, .pilot.json и .pilot.pub. Для каждого пакета создаётся отдельный ключ Ed25519 в памяти. Сверьте SHA-256 открытого ключа с независимым доверенным журналом сборки. Открытый ключ рядом с манифестом сам по себе не подтверждает источник. Проверьте архив до распаковки утилитой из доверенной сборки. Манифест действует 30 суток. Поле Sequence равно 1 для одноразового пилота.
+
+Из корня проекта на Mac выполните
+
+```sh
+out="$PWD/dist/book/7.7"
+./plugins/address-book/release/macos.sh "$out"
+./plugins/address-book/deploy/independent/package.sh "$out"
+cd "$out"
+shasum -a 256 *.pilot.pub
+f=tailremote-book-darwin-arm64.zip
+./trbook-update verify-pilot "$f.pilot.pub" "$f.pilot.json" darwin-arm64
+f=tailremote-independent.tar.gz
+./trbook-update verify-pilot "$f.pilot.pub" "$f.pilot.json" server-compose
+```
+
+Для Windows из каталога сборки с доверенной утилитой используйте PowerShell
+
+```powershell
+$f = 'TailRemote-Book-2.3.2-windows-x64.zip'
+Get-FileHash "$f.pilot.pub" -Algorithm SHA256
+.\trbook-update.exe verify-pilot "$f.pilot.pub" "$f.pilot.json" windows-amd64
+if ($LASTEXITCODE) { throw 'Проверка пакета не пройдена' }
+```
+
+Пилотный канал отделён от рабочего. Команды verify, check и apply отклоняют эти манифесты. Подпись охватывает архив через SHA-256, размер, имя и целевую платформу. Отдельно передаваемые утилиты и скрипты требуют доверенного источника. Подпись манифеста не заменяет Developer ID и Authenticode. Публикация и установка на пилотных компьютерах выполняются отдельно.
 
 ## Подписанный канал клиентов
 
@@ -33,7 +62,7 @@ trbook-update verify /secure/tailremote-keys/public.key linux-arm64.json linux-a
 При первом развёртывании запишите реальный номер установленного пакета в файл `sequence` в отдельном защищённом каталоге состояния. При обновлении и откате сохраняйте файл. Пример проверки для Linux
 
 ```sh
-trbook-update check https://book.example.ts.net/updates/linux-arm64.json /absolute/public.key /absolute/state
+trbook-update check https://updates.example.org/updates/linux-arm64.json /absolute/public.key /absolute/state
 ```
 
 При наличии более нового выпуска команда скачивает его во временный каталог, проверяет подпись и содержимое, затем удаляет скачанный файл. Команда `apply` с теми же аргументами и дополнительным абсолютным путём к установке выполняет замену после проверки. При ошибке запуска сценарий пытается вернуть прежний комплект. Только успешный возврат из сценария разрешает запись нового номера. При аварийном завершении проверьте запущенную версию, резервный каталог и счётчик. Удалять оставшийся `state/update.lock` можно только убедившись, что обновлятор завершён. Если приложение заменено, а запись счётчика не удалась, восстановите номер из проверенного манифеста. Повторно распространяйте исправление с большим номером.

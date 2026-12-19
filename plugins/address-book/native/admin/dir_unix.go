@@ -27,3 +27,5 @@ func prepare(dir string) error {
 	}
 	return nil
 }
+
+func requireStopped() error { return errors.New("Windows only") }

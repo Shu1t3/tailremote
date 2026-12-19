@@ -89,12 +89,19 @@ def exercise(page):
     res = page.request.post(origin + '/api/v1/auth', headers={'Origin': origin},
                             data={'secret': os.environ['TAILREMOTE_SERVER_SECRET']})
     assert res.ok, res.status
-    page.goto(origin + '/')
-    page.locator('#byId').click()
+    if mode == 'direct':
+        page.goto(origin + '/#connect=' + device)
+    else:
+        page.goto(origin + '/')
+        page.locator('#byId').click()
     page.wait_for_url(origin + '/viewer/')
     page.set_default_timeout(12000)
     try:
-        page.fill('#publicId', device)
+        if mode == 'direct':
+            assert not page.is_checked('#probe')
+            assert page.input_value('#publicId').replace(' ', '') == device
+        else:
+            page.fill('#publicId', device)
         page.select_option('#policy', 'auto' if mode == 'direct' else 'relay')
         page.click('#lookup')
         page.fill('#pin', '001234')

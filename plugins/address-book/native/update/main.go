@@ -35,13 +35,21 @@ type manifest struct {
 }
 
 func (r release) bytes() []byte { b, _ := json.Marshal(r); return b }
+
+const updateChannel = "tailremote-book-v1"
+const pilotChannel = "tailremote-book-pilot-v1"
+
 func (r release) valid() bool {
 	switch r.Target {
+	case "server-compose":
+		if r.Channel != pilotChannel {
+			return false
+		}
 	case "darwin-arm64", "linux-arm64", "linux-amd64", "windows-amd64":
 	default:
 		return false
 	}
-	if r.Channel != "tailremote-book-v1" || r.Sequence < 1 || r.Size < 1 || r.Size > maxSize || len(r.File) > 200 || strings.HasPrefix(r.File, ".") {
+	if (r.Channel != updateChannel && r.Channel != pilotChannel) || r.Sequence < 1 || r.Size < 1 || r.Size > maxSize || len(r.File) > 200 || strings.HasPrefix(r.File, ".") {
 		return false
 	}
 	for _, c := range r.File {
@@ -50,7 +58,7 @@ func (r release) valid() bool {
 		}
 	}
 	suffix := ".zip"
-	if strings.HasPrefix(r.Target, "linux-") {
+	if strings.HasPrefix(r.Target, "linux-") || r.Target == "server-compose" {
 		suffix = ".tar.gz"
 	}
 	return strings.HasSuffix(r.File, suffix)
@@ -91,6 +99,13 @@ func sign(seedPath, target, seq, file, output string) error {
 	if err != nil || len(key) != ed25519.SeedSize {
 		return errors.New("invalid signing key")
 	}
+	defer clear(key)
+	priv := ed25519.NewKeyFromSeed(key)
+	defer clear(priv)
+	return signedRelease(priv, updateChannel, target, seq, file, output)
+}
+
+func signedRelease(priv ed25519.PrivateKey, channel, target, seq, file, output string) error {
 	n, err := number(seq)
 	if err != nil {
 		return err
@@ -105,11 +120,11 @@ func sign(seedPath, target, seq, file, output string) error {
 	if err != nil {
 		return err
 	}
-	r := release{"tailremote-book-v1", target, filepath.Base(file), hex.EncodeToString(hash.Sum(nil)), n, size, time.Now().Add(validity).Unix()}
+	r := release{channel, target, filepath.Base(file), hex.EncodeToString(hash.Sum(nil)), n, size, time.Now().Add(validity).Unix()}
 	if !r.valid() {
 		return errors.New("invalid package or target")
 	}
-	b, err := json.MarshalIndent(manifest{r, ed25519.Sign(ed25519.NewKeyFromSeed(key), r.bytes())}, "", "  ")
+	b, err := json.MarshalIndent(manifest{r, ed25519.Sign(priv, r.bytes())}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -139,7 +154,13 @@ func fetch(ctx context.Context, c *http.Client, u *url.URL, w io.Writer, limit i
 	return nil
 }
 func verify(m manifest, key []byte, target string, now time.Time) error {
+	return verifyChannel(m, key, target, now, updateChannel)
+}
+func verifyChannel(m manifest, key []byte, target string, now time.Time, channel string) error {
 	r := m.Release
+	if r.Channel != channel {
+		return errors.New("wrong release channel")
+	}
 	if len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, r.bytes(), m.Signature) || !r.valid() || r.Target != target || r.Expires <= now.Unix() || r.Expires > now.Add(validity+time.Minute).Unix() {
 		return errors.New("invalid, expired or incompatible signed release")
 	}
@@ -234,6 +255,9 @@ func check(client *http.Client, raw, keyPath, state, target string, install func
 
 // Inspect a downloaded archive without installing it or changing update state.
 func inspect(pub, meta, target string) error {
+	return inspectChannel(pub, meta, target, updateChannel)
+}
+func inspectChannel(pub, meta, target, channel string) error {
 	key, err := os.ReadFile(pub)
 	if err != nil {
 		return err
@@ -246,7 +270,7 @@ func inspect(pub, meta, target string) error {
 	if err = json.Unmarshal(b, &m); err != nil {
 		return err
 	}
-	if err = verify(m, key, target, time.Now()); err != nil {
+	if err = verifyChannel(m, key, target, time.Now(), channel); err != nil {
 		return err
 	}
 	r := m.Release
@@ -289,6 +313,10 @@ func apply(archive, target string) error {
 }
 func run(a []string) error {
 	switch {
+	case len(a) == 4 && a[0] == "verify-pilot":
+		return inspectChannel(a[1], a[2], a[3], pilotChannel)
+	case len(a) == 3 && a[0] == "pilot":
+		return pilot(a[1], a[2])
 	case len(a) == 4 && a[0] == "verify":
 		return inspect(a[1], a[2], a[3])
 	case len(a) == 2 && a[0] == "keygen":
@@ -300,7 +328,7 @@ func run(a []string) error {
 	case len(a) == 5 && a[0] == "apply":
 		return check(http.DefaultClient, a[1], a[2], a[3], a[4], func(archive string) error { return apply(archive, a[4]) })
 	}
-	return errors.New("usage: trbook-update keygen DIR | sign PRIVATE TARGET SEQUENCE PACKAGE OUTPUT | verify PUBLIC MANIFEST TARGET | check URL PUBLIC STATE | apply URL PUBLIC STATE INSTALL")
+	return errors.New("usage: trbook-update pilot TARGET PACKAGE | verify-pilot PUBLIC MANIFEST TARGET | keygen DIR | sign PRIVATE TARGET SEQUENCE PACKAGE OUTPUT | verify PUBLIC MANIFEST TARGET | check URL PUBLIC STATE | apply URL PUBLIC STATE INSTALL")
 }
 func main() {
 	if err := run(os.Args[1:]); err != nil {

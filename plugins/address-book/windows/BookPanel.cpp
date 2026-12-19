@@ -1,5 +1,6 @@
 #include "PanelState.h"
 #include "BookBridge.h"
+#include "ManagedMode.h"
 #include "BookPanelIds.h"
 #include <atomic>
 #include <ctime>
@@ -7,6 +8,21 @@
 
 namespace panel_ui {
 namespace {
+bool openAdministration(HWND owner) {
+    std::wstring path(32768, L'\0');
+    DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+    if (!n || n >= path.size()) return false;
+    path.resize(n);
+    auto sep = path.rfind(L'\\');
+    if (sep == path.npos) return false;
+    path.resize(sep + 1);
+    auto exe = path + L"trbook-admin.exe";
+    if ((INT_PTR)ShellExecuteW(owner, L"runas", exe.c_str(), L"gui", path.c_str(), SW_SHOWNORMAL) > 32) return true;
+    if (GetLastError() != ERROR_CANCELLED)
+        MessageBoxW(owner, L"Не удалось запустить trbook-admin.exe из каталога TailRemote.", L"TailRemote", MB_ICONERROR);
+    return false;
+}
+
 struct Row {
     std::string id;
     std::wstring url;
@@ -19,6 +35,8 @@ struct Operation {
 std::wstring statusText(const std::string& code) {
     if (code == "online") return L"есть связь";
     if (code == "offline") return L"нет связи";
+    if (code == "control_disabled") return L"управление выключено";
+    if (code == "pin_required") return L"нужен PIN";
     if (code == "pending") return L"требует подтверждения";
     if (code == "revoked") return L"отозван";
     return L"статус неизвестен";
@@ -26,6 +44,27 @@ std::wstring statusText(const std::string& code) {
 
 struct Book {
     HWND h{};
+    bool independent = !panel::isIsolated() && tv::host_detail::independentHost();
+    std::shared_ptr<Operation> hostStatus;
+    void refreshHost() {
+        if (!independent) {
+            SetDlgItemTextW(h, BOOK_HOST_STATE, L"Для подключения по ID настройте службу.");
+            return;
+        }
+        if (hostStatus) return;
+        hostStatus = std::make_shared<Operation>();
+        std::thread([pending = hostStatus] {
+            auto doc = panel::fetchHostUpdateState();
+            if (doc) pending->result = doc->root().str("serverStatus");
+            pending->ready = true;
+        }).detach();
+    }
+    void completeHost() {
+        if (!hostStatus || !hostStatus->ready) return;
+        SetDlgItemTextW(h, BOOK_HOST_STATE, hostStatus->result.empty()
+            ? L"Служба недоступна или требует обновления." : wide(hostStatus->result).c_str());
+        hostStatus.reset();
+    }
     std::string dir, server;
     std::vector<Peer> discovered;
     std::vector<Row> rows;
@@ -56,14 +95,14 @@ struct Book {
         work = std::make_shared<Operation>();
         buttons();
         message(L"Обновление…");
-        std::thread([pending = work, path = dir, op, a = std::move(a), b = std::move(b), query, stars]() mutable {
+        std::thread([pending = work, path = dir, byID = independent, op, a = std::move(a), b = std::move(b), query, stars]() mutable {
             std::string result = "OK";
             const std::string action(op);
             if (action != "list" && action != "filter")
                 result = trbook::call(path, op, a, b);
             if (action == "login") SecureZeroMemory(b.data(), b.size());
             if (result == "OK" && action != "logout")
-                result = trbook::call(path, action == "filter" || action == "favorite" ? "filter" : "list",
+                result = trbook::call(path, action == "filter" || action == "favorite" ? "filter" : (byID ? "list2" : "list"),
                                       query, stars ? "1" : "");
             pending->result = std::move(result);
             pending->ready = true;
@@ -126,6 +165,14 @@ struct Book {
         if (refilter) { refilter = false; request("filter"); }
     }
     void command(int id, int event) {
+        if (id == BOOK_ADMIN) {
+            if (openAdministration(h)) {
+                // A new panel must latch the mode after the service restarts.
+                EndDialog(h, 0);
+                if (window) PostMessageW(window, WM_CLOSE, 0, 0);
+            }
+            return;
+        }
         if (id == BOOK_SERVER && event == EN_CHANGE) { buttons(); return; }
         if (id == BOOK_SEARCH && event == EN_CHANGE) { SetTimer(h, 3, 240, nullptr); return; }
         if (id == BOOK_FAVORITES) { request("filter"); return; }
@@ -158,6 +205,11 @@ INT_PTR CALLBACK dialogProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         book = reinterpret_cast<Book*>(l);
         SetWindowLongPtrW(h, DWLP_USER, l);
         book->h = h;
+        if (book->independent) {
+            for (auto id : {BOOK_PEERS, BOOK_ADD, BOOK_DISCOVERY}) ShowWindow(book->item(id), SW_HIDE);
+        } else ShowWindow(book->item(BOOK_GUIDE), SW_HIDE);
+        book->refreshHost();
+        SetTimer(h, 4, 4000, nullptr);
         for (const auto& peer : peers) {
             if (peer.url.empty()) continue;
             auto title = peer.name + L"  " + peer.url;
@@ -178,7 +230,8 @@ INT_PTR CALLBACK dialogProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         return TRUE;
     }
     if (msg == WM_TIMER) {
-        if (w == 1) book->complete();
+        if (w == 1) { book->complete(); book->completeHost(); }
+        if (w == 4) book->refreshHost();
         if (w == 2 && !book->work && !book->server.empty())
             book->request("list");
         if (w == 3) { KillTimer(h, 3); book->request("filter"); }

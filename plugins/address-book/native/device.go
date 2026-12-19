@@ -13,6 +13,7 @@ import (
 
 type Device struct {
 	Server, ID, Platform string
+	PublicID             string `json:",omitempty"`
 	Seed                 []byte
 }
 type Report struct {

@@ -60,3 +60,28 @@ func prepare(dir string) error {
 	}
 	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
 }
+
+func requireStopped() error {
+	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(scm)
+	name, _ := windows.UTF16PtrFromString("TailRemote")
+	svc, err := windows.OpenService(scm, name, windows.SERVICE_QUERY_STATUS)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(svc)
+	var status windows.SERVICE_STATUS
+	if err = windows.QueryServiceStatus(svc, &status); err != nil {
+		return err
+	}
+	if status.CurrentState != windows.SERVICE_STOPPED {
+		return errors.New("остановите службу TailRemote")
+	}
+	return nil
+}

@@ -14,6 +14,8 @@ import (
 	"golang.org/x/term"
 )
 
+var gui = func(string) error { return errors.New("Windows only") }
+
 func secret(prompt string) (string, error) {
 	fmt.Print(prompt)
 	b, err := term.ReadPassword(int(os.Stdin.Fd()))
@@ -87,12 +89,13 @@ func run() error {
 		return err
 	}
 	dir := flag.String("dir", def, "каталог хоста")
+	mode := flag.String("mode", "tailscale", "tailscale или server (Windows)")
 	server := flag.String("server", "", "HTTPS-адрес адресной книги")
 	host := flag.String("host", "", "HTTPS-адрес этого хоста Tailscale с портом")
 	name := flag.String("name", "", "имя компьютера")
 	emergency := flag.Bool("offline", false, "разрешить локальное снятие контроля без ответа сервера с записью в журнал")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "trbook-admin [параметры] register|pin|enable|disable|revoke\nПеред сменой режима остановите хост, включая службу.")
+		fmt.Fprintln(os.Stderr, "trbook-admin [параметры] register|pin|enable|disable|revoke|status|gui|migrate|rollback\nПеред сменой режима остановите хост, включая службу.")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -107,7 +110,27 @@ func run() error {
 	if err = prepare(*dir); err != nil {
 		return err
 	}
+	if cmd == "gui" {
+		return gui(*dir)
+	}
+	if *mode == "server" {
+		if runtime.GOOS != "windows" {
+			return errors.New("Windows only")
+		}
+		return serverCommand(cmd, *dir, *server, *name, *emergency)
+	}
+	if *mode != "tailscale" {
+		return errors.New("неизвестный режим")
+	}
 	marker := filepath.Join(*dir, "managed")
+	if runtime.GOOS == "windows" {
+		if _, err := os.Lstat(filepath.Join(*dir, "server-v2")); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("используйте -mode server")
+		}
+		if raw, err := os.ReadFile(marker); len(raw) != 0 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+			return errors.New("используйте -mode server")
+		}
+	}
 	_, statErr := os.Lstat(marker)
 	managed := !errors.Is(statErr, os.ErrNotExist)
 	if cmd == "register" && managed {

@@ -108,6 +108,9 @@ type response struct {
 var transport = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (a api) request(method, path string, input, out any) (response, error) {
+	return a.wire(method, "/api/v1/"+path, input, out)
+}
+func (a api) wire(method, path string, input, out any) (response, error) {
 	var meta response
 	var body []byte
 	var err error
@@ -117,7 +120,7 @@ func (a api) request(method, path string, input, out any) (response, error) {
 			return meta, errProtocol
 		}
 	}
-	path = "/api/v1/" + path
+
 	req, err := http.NewRequest(method, a.server+path, bytes.NewReader(body))
 	if err != nil {
 		return meta, errInvalid

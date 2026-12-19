@@ -91,10 +91,17 @@ public final class DeviceRegistration: NSObject {
     }
 
     public func addMenuItem(to menu: NSMenu) {
+        if launchMode == .legacy {
+            menu.addItem(withTitle: "Перенести регистрацию…", action: #selector(migrate), keyEquivalent: "").target = self
+        }
+        if serverMode, launchMode != .blocked, (try? ServerBinding.store.load()?.migration) != nil {
+            menu.addItem(withTitle: "Вернуть регистрацию Tailscale…", action: #selector(rollbackMigration), keyEquivalent: "").target = self
+        }
         if serverMode || !managed {
             menu.addItem(withTitle: "Сервер без Tailscale…", action: #selector(openServer), keyEquivalent: "").target = self
         }
         if serverMode {
+            if launchMode == .moving || launchMode == .returning { return }
             menu.addItem(withTitle: "Отключить серверный режим…", action: #selector(changeMode), keyEquivalent: "").target = self
             return
         }
@@ -369,6 +376,7 @@ public final class DeviceRegistration: NSObject {
 
     private static func message(_ error: Error) -> String {
         switch error {
+        case DeviceError.rejected("migration_unavailable"): return "Проверьте резервную копию, ключ, PIN и регистрацию этого Mac. Отозванную регистрацию переносить нельзя."
         case DeviceError.invalidHost: return "Сначала подключите этот Mac к Tailscale через HTTPS."
         case DeviceError.invalidOrigin: return "Укажите адрес сервера HTTPS без пути, параметров и пароля."
         case DeviceError.invalidPIN, DeviceError.rejected("invalid_pin"):
@@ -392,6 +400,10 @@ extension DeviceRegistration {
     private func startServer() throws {
         guard launchMode != .blocked, DeviceMode.read(marker) == launchMode else {
             status = "Повреждён режим доступа. Вход заблокирован."
+            return
+        }
+        if launchMode == .moving || launchMode == .returning {
+            status = "Перенос не завершён. Управление заблокировано."
             return
         }
         guard let binding = try ServerBinding.store.load(), let device = binding.device else {
@@ -430,6 +442,8 @@ extension DeviceRegistration {
                     await exitForModeChange()
                     return
                 }
+                if launchMode == .moving { try await resumeMigration(); return }
+                if launchMode == .returning { try await restoreLegacy(); return }
                 let previous = try ServerBinding.store.load()
                 if let previous, let device = previous.device {
                     if registered == nil { try startServer() }
@@ -501,7 +515,7 @@ extension DeviceRegistration {
         guard let saved = result else { return }
         guard saved.pinSet, !saved.revoked else { throw DeviceError.invalidResponse }
         independent.stop()
-        try ServerBinding.store.save(ServerBinding(key: binding.key, device: saved, approved: binding.approved))
+        try ServerBinding.store.save(ServerBinding(key: binding.key, device: saved, approved: binding.approved, migration: binding.migration))
         try startServer()
         prompt("PIN сохранён", launchMode == .pending
                ? "ID \(saved.formattedID). Откройте «Сервер без Tailscale…» для проверки перед включением контроля."
@@ -547,10 +561,121 @@ extension DeviceRegistration {
             guard independent.online, independent.probed, DeviceMode.read(marker) == .pending else {
                 throw DeviceError.rejected("access_denied")
             }
-            try ServerBinding.store.save(ServerBinding(key: binding.key, device: device, approved: true))
+            try ServerBinding.store.save(ServerBinding(key: binding.key, device: device, approved: true, migration: binding.migration))
             try Data(DeviceMode.active.rawValue.utf8).write(to: marker, options: .atomic)
             await exitForModeChange()
         default: break
         }
+    }
+}
+
+extension DeviceRegistration {
+    @objc private func migrate() {
+        guard interaction == nil else { return }
+        interaction = Task {
+            defer { interaction = nil }
+            do {
+                guard DeviceMode.read(marker) == .legacy, let old = try DeviceKey.load(), let id = old.id else {
+                    throw DeviceError.rejected("migration_unavailable")
+                }
+                let destination = NSTextField()
+                let secret = NSSecureTextField()
+                guard prompt("Перенос регистрации", "Сначала сохраните резервную копию, остановите прежний сервер и восстановите книгу на новом сервере. Прежний адрес — \(old.origin).",
+                             buttons: ["Отмена", "Проверить"], fields: [("Новый HTTPS-адрес", destination), ("Пароль нового сервера", secret)]) == 1 else { return }
+                let key = try old.relocated(to: destination.stringValue)
+                let password = secret.stringValue
+                secret.stringValue = ""
+                guard !password.isEmpty, let publicID = try await key.client().verifyServer(secret: password, migrationID: id) else {
+                    throw DeviceError.rejected("migration_unavailable")
+                }
+                guard prompt("Перенести этот Mac?", "\(old.origin) → \(key.origin)\nID \(publicID). Сверьте адрес и ID с восстановленной книгой. Сеансы завершатся. После выхода запустите TailRemote снова и подтвердите перенос прежним ключом.",
+                             buttons: ["Отмена", "Продолжить и выйти"]) == 1, authorizeAdmin() else { return }
+                try Task.checkCancellation()
+                guard DeviceMode.read(marker) == .legacy, try DeviceKey.load()?.id == id else { throw DeviceError.keychain }
+                let transfer = Migration(source: old.origin, publicID: publicID)
+                if let stale = try ServerBinding.store.load() {
+                    guard stale.migration?.source == old.origin, stale.key.id == id, !stale.approved,
+                          try stale.key.client().key.rawRepresentation == old.client().key.rawRepresentation
+                    else { throw DeviceError.keychain }
+                }
+                try ServerBinding.store.save(ServerBinding(key: key, migration: transfer))
+                try Data(DeviceMode.moving.rawValue.utf8).write(to: marker, options: .atomic)
+                try? DeviceKey.remove() // Re-checked on restart before the signed request.
+                await exitForModeChange()
+            } catch { prompt("Перенос не начат", Self.message(error)) }
+        }
+    }
+
+    private func resumeMigration() async throws {
+        guard var binding = try ServerBinding.store.load(), let transfer = binding.migration,
+              let id = binding.key.id, !binding.approved else { throw DeviceError.keychain }
+        let secret = NSSecureTextField()
+        guard prompt("Продолжить перенос?", "\(transfer.source) → \(binding.key.origin)\nID \(transfer.publicID). Старый сервер должен оставаться выключенным. Для возврата используйте меню TailRemote.",
+                     buttons: ["Отмена", "Перенести"], fields: [("Пароль нового сервера", secret)]) == 1,
+              authorizeAdmin() else { return }
+        let request = try transfer.request(binding.key, secret: secret.stringValue)
+        secret.stringValue = ""
+        if let legacy = try DeviceKey.load() {
+            guard legacy.id == id, legacy.origin == transfer.source,
+                  try legacy.client().key.rawRepresentation == binding.key.client().key.rawRepresentation else { throw DeviceError.keychain }
+            try DeviceKey.remove()
+        }
+        let api = try binding.key.client()
+        let result = try await api.sendServer(request)
+        try transfer.verify(result, key: binding.key)
+        try Task.checkCancellation()
+        guard DeviceMode.read(marker) == .moving else { throw DeviceError.invalidResponse }
+        binding.device = result
+        try ServerBinding.store.save(binding)
+        try Data(DeviceMode.pending.rawValue.utf8).write(to: marker, options: .atomic)
+        prompt("ID и PIN сохранены", "Запустите приложение снова и проверьте вход по PIN. До местного подтверждения управление заблокировано.")
+        await exitForModeChange()
+    }
+
+    @objc private func rollbackMigration() {
+        guard interaction == nil else { return }
+        interaction = Task {
+            defer { interaction = nil }
+            do { try await restoreLegacy() }
+            catch { prompt("Возврат не завершён", Self.message(error) + " Для повтора перезапустите приложение.") }
+        }
+    }
+
+    private func restoreLegacy() async throws {
+        guard var binding = try ServerBinding.store.load(), let transfer = binding.migration,
+              let id = binding.key.id, LeaseClient.validID(id), DeviceMode.read(marker) == launchMode else {
+            throw DeviceError.rejected("migration_unavailable")
+        }
+        let secret = NSSecureTextField()
+        guard prompt("Вернуть регистрацию Tailscale?", "Выключите новый сервер. Восстановите прежнюю книгу на \(transfer.source), сверьте изменения PIN и отзывы после снимка. Обязательный контроль сохранится.",
+                     buttons: ["Отмена", "Проверить и вернуть"], fields: [("Пароль прежнего сервера", secret)]) == 1,
+              authorizeAdmin() else { return }
+        let legacy = try binding.key.relocated(to: transfer.source)
+        let password = secret.stringValue
+        secret.stringValue = ""
+        let endpoint = try await BookAPI(origin: legacy.origin).legacyEndpoint(id: id, secret: password)
+        try Task.checkCancellation()
+        let api = try legacy.client()
+        let request = try api.request("/\(id)/heartbeat", body: DeviceAPI.address(endpoint))
+        independent.stop()
+        try Data(DeviceMode.returning.rawValue.utf8).write(to: marker, options: .atomic)
+        let result = try await api.send(request)
+        try transfer.verifyRollback(result, key: legacy, endpoint: endpoint)
+        try Task.checkCancellation()
+        guard DeviceMode.read(marker) == .returning else { throw DeviceError.invalidResponse }
+        if let existing = try DeviceKey.load() {
+            guard existing.id == id, existing.origin == legacy.origin,
+                  try existing.client().key.rawRepresentation == api.key.rawRepresentation
+            else { throw DeviceError.keychain }
+        }
+        // A crash between publishing the legacy marker and deleting this
+        // binding must leave only an unapproved, retryable migration record.
+        binding.approved = false
+        binding.device = nil
+        try ServerBinding.store.save(binding)
+        try legacy.save()
+        try Data(DeviceMode.legacy.rawValue.utf8).write(to: marker, options: .atomic)
+        try ServerBinding.store.remove()
+        await exitForModeChange()
     }
 }

@@ -46,6 +46,11 @@ struct SessionBitrateTestAccess {
     static void onDataChannelMessage(Session& s, const uint8_t* data, size_t len) {
         Session::onDataChannelMessageCb(&s, data, len);
     }
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    static void markStarted(Session& s) {
+        s.started_.store(true);
+    }
+#endif
     static void onDisconnected(Session& s) {
         Session::onDisconnectedCb(&s);
     }
@@ -246,6 +251,84 @@ int main() {
         std::lock_guard lock(sink.m);
         CHECK(sink.events.empty());
     }
+
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    // External sessions accept only validated binary input after the first frame.
+    // No OS events, desktop capture, or real network access in this test.
+    {
+        bool active = true;
+        bool allowInput = true;
+        int closed = 0;
+        int keyDown = 0;
+        int keyUp = 0;
+        auto sink = [](void* ctx, UINT count, const INPUT* events) {
+            auto* counts = static_cast<int**>(ctx);
+            for (UINT i = 0; i < count; ++i) {
+                if (events[i].type == INPUT_KEYBOARD) {
+                    const bool up = (events[i].ki.dwFlags & KEYEVENTF_KEYUP) != 0;
+                    ++*counts[up ? 1 : 0];
+                }
+            }
+        };
+        int* counts[]{&keyDown, &keyUp};
+        tv::Session::External ext{
+            {TAILRTC_TRANSPORT_VERSION, sizeof(tailrtc_transport_t), &closed,
+             [](void*, const uint8_t*, size_t len) { return static_cast<int>(len); },
+             [](void* ctx) { ++*static_cast<int*>(ctx); }},
+            [&] { return active; }, [] { CHECK(false); },
+            [&](const uint8_t*, size_t) { return allowInput; }
+        };
+        {
+            tv::Session session(rtc, makeTestDisplay(), 30, 4000000, true, sink, counts, ext);
+            CHECK(session.valid());
+            const uint8_t key[]{5, 0, 0, 4, 'K', 'e', 'y', 'A'};
+            auto press = [&] { tv::SessionBitrateTestAccess::onDataChannelMessage(session, key, sizeof(key)); };
+            CHECK(!session.externalReady());
+            CHECK(!session.externalReceive(key, sizeof(key)));
+            CHECK(!session.externalAudio(true));
+            const char offer[] =
+                "v=0\r\no=- 1001 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+                "a=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 104\r\n"
+                "c=IN IP4 0.0.0.0\r\na=ice-ufrag:test\r\na=ice-pwd:123456789012345678901234\r\n"
+                "a=fingerprint:sha-256 01:02:03:04:05:06:07:08:09:10:11:12:13:14:15:16:"
+                "17:18:19:20:21:22:23:24:25:26:27:28:29:30:31:32\r\n"
+                "a=setup:active\r\na=mid:0\r\na=recvonly\r\na=rtcp-mux\r\n"
+                "a=rtpmap:104 H264/90000\r\n"
+                "a=fmtp:104 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n";
+            std::string answer, error;
+            CHECK(!session.answer(offer, "127.0.0.1", false, answer, error));
+            CHECK(!session.answer(offer, "", false, answer, error, "", "", true));
+            CHECK(session.answer(offer, "", false, answer, error));
+            CHECK(answer.find("a=candidate:") == std::string::npos);
+            CHECK(!session.answer(offer, "", false, answer, error));
+            CHECK(session.externalReady());
+            CHECK(!session.externalReady());
+            CHECK(session.externalTick());
+            press();
+            CHECK(keyDown == 0);
+            tv::SessionBitrateTestAccess::markStarted(session);
+            const char json[] = R"({"type":"key","action":"down","code":"KeyA"})";
+            tv::SessionBitrateTestAccess::onDataChannelMessage(
+                session, reinterpret_cast<const uint8_t*>(json), sizeof(json) - 1);
+            allowInput = false;
+            press();
+            CHECK(keyDown == 0);
+            allowInput = true;
+            press();
+            CHECK(keyDown == 1);
+            active = false;
+            press();
+            CHECK(keyDown == 1 && session.expired());
+            CHECK(!session.externalTick());
+            CHECK(!session.externalReceive(key, sizeof(key)));
+        }
+        CHECK(closed == 1 && keyUp == 1);
+        active = true;
+        ext.io.version++;
+        tv::Session invalid(rtc, makeTestDisplay(), 30, 4000000, true, sink, counts, ext);
+        CHECK(!invalid.valid());
+    }
+#endif
 
     WSACleanup();
     std::printf("test_session_bitrate: all tests passed\n");

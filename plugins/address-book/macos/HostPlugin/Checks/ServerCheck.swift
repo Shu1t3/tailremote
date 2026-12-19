@@ -4,7 +4,7 @@ func checkServer(origin: String, exchange: (URLRequest) throws -> (Int, Data)) t
     let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: tmp) }
     precondition(DeviceMode.read(tmp) == .standalone)
-    for mode in [DeviceMode.legacy, .pending, .active] {
+    for mode in [DeviceMode.legacy, .moving, .returning, .pending, .active] {
         try Data(mode.rawValue.utf8).write(to: tmp, options: .atomic)
         precondition(DeviceMode.read(tmp) == mode)
         precondition(DeviceRegistration.requiresServerMode(tmp) == (mode != .legacy))

@@ -35,3 +35,6 @@ func validInput(b []byte) bool {
 	}
 	return false
 }
+
+// ValidInput applies the same binary allowlist before a native host injects input.
+func ValidInput(data []byte) bool { return validInput(data) }

@@ -15,7 +15,7 @@ Push-Location $root
 try {
     New-Item -ItemType Directory -Force $OutputDir | Out-Null
     $zip = Join-Path (Resolve-Path $OutputDir).Path "$base.zip"
-    if ((Test-Path $zip) -or (Test-Path "$zip.sha256")) { throw "Output exists: $zip" }
+    if ((Test-Path $zip) -or (Test-Path "$zip.sha256") -or (Test-Path "$zip.pilot.*")) { throw "Output exists: $zip" }
     foreach ($enabled in @($false, $true)) {
         $out = & ./windows/build.ps1 -Version $Version -Cache "$work/build-$enabled" -AddressBook:$enabled -UnitTests -HttpTests | Select-Object -Last 1
         if (!$out -or !(Test-Path "$out/TailRemote.exe")) { throw "Missing build (AddressBook=$enabled)" }
@@ -34,10 +34,12 @@ try {
     Copy-Item "$(go env GOROOT)/LICENSE" "$bundle/LICENSE-Go.txt"
     Push-Location "$PSScriptRoot/../native"
     try {
-        foreach ($module in 'sys','term') {
-            $dir = go list '-mod=readonly' -m -f '{{.Dir}}' "golang.org/x/$module"
-            if ($LASTEXITCODE -or !$dir) { throw "Cannot locate x/$module" }
-            Copy-Item "$dir/LICENSE" "$bundle/LICENSE-x-$module.txt"
+        $modules = go list -mod=readonly -deps -f '{{with .Module}}{{if and .Version (not .Replace)}}{{.Path}}|{{.Dir}}{{end}}{{end}}' ./bridge ./admin ./update
+        if ($LASTEXITCODE -or !$modules) { throw 'Cannot enumerate runtime dependencies' }
+        foreach ($module in ($modules | Sort-Object -Unique)) {
+            $name,$dir = $module.Split('|',2)
+            $file = $name.Replace('/','-')
+            Copy-Item -LiteralPath "$dir/LICENSE" -Destination "$bundle/LICENSE-$file.txt"
         }
     } finally { Pop-Location }
 
@@ -64,14 +66,29 @@ dll.TRBook.argtypes = [ctypes.c_char_p] * 6
 dll.TRBook.restype = ctypes.c_void_p
 dll.TRBookFree.argtypes = [ctypes.c_void_p]
 dll.TRBookFree.restype = None
+remote = dll.TRBookRemote
+remote.argtypes = [ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64, ctypes.c_void_p,
+                   ctypes.c_int32, ctypes.c_int32, ctypes.c_int32]
+remote.restype = ctypes.c_int32
+if remote(2, 0, 0, None, 0, 0, 0) != 49176 or remote(1, 0, 0, None, 0, 0, 0) != -1:
+    raise SystemExit("Incompatible SYSTEM bridge")
 with tempfile.TemporaryDirectory() as profile:
+    path = profile.encode()
+    if remote(2, 1, 0, path, len(path), 1, 0) != -1 or remote(2, 5, 1, None, 0, 0, 0) != -1:
+        raise SystemExit("Accepted unregistered host")
     p = dll.TRBook(b"server", profile.encode(), b"", b"", b"", b"")
     if not p or ctypes.string_at(p) != b"":
         raise SystemExit("Unexpected response from trbook.dll")
     dll.TRBookFree(p)
 '@ | python - "$check/trbook.dll"
     if ($LASTEXITCODE) { throw 'Runtime verification failed' }
+    & "$out/trbook-update.exe" pilot windows-amd64 "$work/$base.zip"
+    if ($LASTEXITCODE) { throw 'Pilot signature failed' }
     Copy-Item "$work/$base.zip" $zip
+    Copy-Item "$work/$base.zip.pilot.pub" "$zip.pilot.pub"
+    Copy-Item "$work/$base.zip.pilot.json" "$zip.pilot.json"
+    & "$out/trbook-update.exe" verify-pilot "$zip.pilot.pub" "$zip.pilot.json" windows-amd64
+    if ($LASTEXITCODE) { throw 'Pilot verification failed' }
     $sum = "$((Get-FileHash -LiteralPath $zip).Hash)  $base.zip"
     Set-Content -LiteralPath "$zip.sha256" -Value $sum -Encoding ascii
     Write-Output $sum

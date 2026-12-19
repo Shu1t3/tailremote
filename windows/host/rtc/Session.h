@@ -6,6 +6,7 @@
 #include <tailrtc.h>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -45,8 +46,26 @@ struct SessionDiag {
 
 class Session {
 public:
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    // Callbacks must be thread-safe and remain valid through tailrtc_destroy.
+    struct External {
+        tailrtc_transport_t io;
+        std::function<bool()> active;
+        std::function<void()> started;
+        std::function<bool(const uint8_t*, size_t)> validInput;
+    };
+    bool externalReady();
+    bool externalReceive(const uint8_t* data, size_t len);
+    bool externalAudio(bool enabled);
+    // Called by the host worker, never on a TailRTC I/O thread.
+    bool externalTick();
+#endif
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false,
-            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr);
+            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr
+#ifdef TAILREMOTE_ADDRESS_BOOK
+            , std::optional<External> external = std::nullopt
+#endif
+    );
     ~Session();
     bool valid() const { return transport_ != nullptr; }
 
@@ -84,6 +103,13 @@ private:
     Rtc& rtc_;
     Display display_;
     Input input_;
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    bool externalActive() const;
+    std::optional<External> external_;
+    std::atomic_bool started_{false};
+    std::optional<H264Profile> pendingProfile_;
+    bool pendingAudio_ = false;
+#endif
     tailrtc_t* transport_ = nullptr;
     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;
     CaptureFitPolicy fitPolicy_{};

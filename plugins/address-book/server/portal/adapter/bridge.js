@@ -41,11 +41,11 @@ function finish(reason) {
   $('bookError').textContent = ['ended','probe'].includes(reason) ? '' : describe(reason);
 }
 
-const probeLink = /^#probe=([0-9]{12})$/.exec(location.hash);
-if (probeLink) {
+const targetLink = /^#(probe|connect)=([0-9]{12})$/.exec(location.hash);
+if (targetLink) {
   history.replaceState(null, '', '/viewer/');
-  $('publicId').value = probeLink[1].match(/.{4}/g).join(' ');
-  $('probe').checked = true;
+  $('publicId').value = targetLink[2].match(/.{4}/g).join(' ');
+  $('probe').checked = targetLink[1] === 'probe';
 }
 function showMode() {
   $('bookTitle').textContent = $('probe').checked ? 'Проверка перед включением контроля' : 'Подключение по ID';

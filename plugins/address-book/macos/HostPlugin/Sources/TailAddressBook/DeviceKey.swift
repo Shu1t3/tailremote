@@ -5,13 +5,19 @@ import Security
 // Store the binding and private key together. A lost enrollment response can be
 // retried with the same key even after a restart. No password or PIN is persisted.
 struct DeviceKey: Codable {
-    let origin: String
+    private(set) var origin: String
     var id: String?
     private let rawKey: Data
 
     init(origin: String) {
         self.origin = origin
         rawKey = Curve25519.Signing.PrivateKey().rawRepresentation
+    }
+
+    func relocated(to origin: String) throws -> DeviceKey {
+        var copy = self
+        copy.origin = try DeviceAPI.origin(origin)
+        return copy
     }
 
     func client() throws -> DeviceAPI {
@@ -69,9 +75,11 @@ struct ServerBinding: Codable {
     let key: DeviceKey
     var device: ServerDevice?
     var approved = false
+    var migration: Migration?
 }
 
 enum DeviceMode: String {
+    case moving = "server-v2-moving", returning = "server-v2-returning"
     case standalone, legacy = "managed-v1", pending = "server-v2-pending", active = "server-v2-active", blocked
 
     var requiresServerMode: Bool { self != .standalone && self != .legacy }

@@ -14,7 +14,7 @@ func Dispatch(op, dir, a, b, c, d string) (string, error) {
 	}
 	dir = filepath.Clean(dir)
 	switch op {
-	case "login", "list", "filter", "add", "favorite", "logout", "server":
+	case "login", "list", "list2", "filter", "add", "favorite", "logout", "server":
 		p, ok := panels.Load(dir)
 		if !ok {
 			p, _ = panels.LoadOrStore(dir, openPanel(dir))

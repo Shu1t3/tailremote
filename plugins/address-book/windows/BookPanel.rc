@@ -1,7 +1,7 @@
 #pragma code_page(65001)
 #include <winresrc.h>
 #include "BookPanelIds.h"
-BOOK_DIALOG DIALOGEX 0, 0, 410, 286
+BOOK_DIALOG DIALOGEX 0, 0, 410, 328
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "TailRemote · Адресная книга"
 FONT 9, "Segoe UI"
@@ -18,10 +18,32 @@ BEGIN
     PUSHBUTTON "Обновить", BOOK_REFRESH, 320, 42, 80, 17
     LISTBOX BOOK_LIST, 10, 65, 390, 118, LBS_NOTIFY | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP | LBS_NOINTEGRALHEIGHT
     LTEXT "", BOOK_MESSAGE, 10, 187, 390, 18, SS_NOPREFIX
-    PUSHBUTTON "Изменить в портале", BOOK_PORTAL, 10, 206, 106, 18
+    PUSHBUTTON "Портал и вход по ID", BOOK_PORTAL, 10, 206, 121, 18
     PUSHBUTTON "★ Избранное", BOOK_STAR, 216, 206, 86, 18
     DEFPUSHBUTTON "Подключиться", BOOK_OPEN, 307, 206, 93, 18
-    GROUPBOX "Обнаруженные компьютеры", -1, 10, 232, 390, 44
+    GROUPBOX "Обнаруженные компьютеры", BOOK_DISCOVERY, 10, 232, 390, 44
     COMBOBOX BOOK_PEERS, 18, 249, 265, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "Добавить в книгу", BOOK_ADD, 288, 247, 104, 18
+    LTEXT "Для подключения по ID войдите в книгу и нажмите «Портал и вход по ID». В браузере выберите «Подключиться по ID». Для просмотра по ID используется отдельный вход через браузер.", BOOK_GUIDE, 10, 236, 390, 40, SS_NOPREFIX
+    GROUPBOX "Этот компьютер", -1, 10, 280, 390, 40
+    LTEXT "", BOOK_HOST_STATE, 18, 293, 240, 24, SS_NOPREFIX
+    PUSHBUTTON "Сервер без Tailscale…", BOOK_ADMIN, 265, 293, 127, 18
+END
+
+// Read by trbook-admin.exe in resource-only mode. Keep IDs in sync with gui_windows.go.
+6400 DIALOGEX 0, 0, 297, 176
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "TailRemote · Серверный режим"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "", 6401, 10, 9, 277, 36, SS_NOPREFIX
+    LTEXT "", 6410, 10, 51, 104, 13
+    EDITTEXT 6420, 115, 49, 172, 16, ES_AUTOHSCROLL
+    LTEXT "", 6411, 10, 77, 104, 13
+    EDITTEXT 6421, 115, 75, 172, 16, ES_AUTOHSCROLL
+    LTEXT "", 6412, 10, 103, 104, 13
+    EDITTEXT 6422, 115, 101, 172, 16, ES_PASSWORD | ES_AUTOHSCROLL
+    DEFPUSHBUTTON "Продолжить", IDOK, 10, 144, 92, 20
+    PUSHBUTTON "Отключить…", 6430, 108, 144, 92, 20
+    PUSHBUTTON "Закрыть", IDCANCEL, 206, 144, 81, 20
 END

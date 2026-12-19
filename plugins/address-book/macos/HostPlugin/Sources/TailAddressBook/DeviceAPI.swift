@@ -153,7 +153,9 @@ extension DeviceAPI {
         else { throw DeviceError.rejected("unsupported_version") }
     }
 
-    func verifyServer(secret: String) async throws {
+    @discardableResult
+    func verifyServer(secret: String, migrationID: String? = nil) async throws -> String? {
+        var publicID: String?
         let book = BookAPI(origin: origin)
         let session = try await book.login(secret)
         do {
@@ -164,11 +166,18 @@ extension DeviceAPI {
             let (data, response) = try await Self.session.data(for: req)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw DeviceError.invalidResponse }
             try Self.checkCapabilities(data)
+            if let migrationID {
+                req.url = URL(string: origin + "/api/v2/devices")
+                let (registry, response) = try await Self.session.data(for: req)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw DeviceError.invalidResponse }
+                publicID = try Migration.lookup(migrationID, registry: registry)
+            }
         } catch {
             try? await book.logout(session.cookie)
             throw error
         }
         try await book.logout(session.cookie)
+        return publicID
     }
 
     func serverEnrollment(name: String, secret: String) throws -> URLRequest {

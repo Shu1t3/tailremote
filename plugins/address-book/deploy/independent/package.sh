@@ -13,7 +13,7 @@ cp ../../server/{*.go,go.mod,go.sum} "$tmp/server/"
 cp -R ../../server/portal/. "$tmp/server/portal/"
 cp ../../../../web/*.{html,css,js,png,svg,webmanifest} "$tmp/server/portal/viewer/"
 cp ../../../../web/i18n/*.json "$tmp/server/portal/viewer/i18n/"
-cp Caddyfile README.md .env.example ../../../../LICENSE "$pkg/"
+cp Caddyfile README.md ../transition.md .env.example ../../../../LICENSE "$pkg/"
 mkdir -p "$pkg/licenses/go"
 cp "$(go env GOROOT)/LICENSE" "$pkg/licenses/go/"
 install -m 600 .env.example "$pkg/.env"
@@ -46,10 +46,12 @@ for arch in arm64 amd64; do
             cp "$dir"/LICENSE* "$pkg/licenses/$module/"
         done
 done
+signer=$PWD/../../native
 cd "$tmp"
 file=tailremote-independent.tar.gz
 COPYFILE_DISABLE=1 tar -czf "$file" tailremote-independent
-mv "$file" "$out/"
+(cd "$signer" && unset GOOS GOARCH CGO_ENABLED && go run -mod=readonly ./update pilot server-compose "$tmp/$file")
+mv "$file" "$file.pilot.json" "$file.pilot.pub" "$out/"
 cd "$out"
 if command -v sha256sum >/dev/null; then sha256sum "$file" > "$file.sha256"
 else shasum -a 256 "$file" > "$file.sha256"; fi

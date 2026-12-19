@@ -21,8 +21,10 @@ func (v testVault) load(scope, handle string) string { return v[scope] }
 func (v testVault) remove(scope, handle string)      { delete(v, scope) }
 
 // Run via server/TestNativeClient. Trust only the ephemeral server certificate.
-func TestProtocol(t *testing.T) {
-	credentials = testVault{}
+func testOriginURL(t *testing.T) string {
+	t.Helper()
+	old := transport.Transport
+	t.Cleanup(func() { transport.Transport = old })
 	server := os.Getenv("TRBOOK_TEST_URL")
 	if server == "" {
 		t.Skip("requires temporary TLS server")
@@ -38,6 +40,12 @@ func TestProtocol(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
 	transport.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
+	return server
+}
+
+func TestProtocol(t *testing.T) {
+	credentials = testVault{}
+	server := testOriginURL(t)
 	for _, platform := range []string{"windows", "linux"} {
 		t.Run(platform, func(t *testing.T) {
 			dir, profile := t.TempDir(), t.TempDir()

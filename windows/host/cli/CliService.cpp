@@ -113,7 +113,7 @@ bool stopWindowsServiceIfRunning(bool& attempted, std::string& errOut) {
 } // namespace
 
 int runStart() {
-    if (auto status = fetchStatus(); status && !status->root().str("url").empty()) {
+    if (auto status = fetchStatus(); status && (!status->root().str("url").empty() || !status->root().str("serverStatus").empty())) {
         ensureTrayRunning();
         return emitStatus(*status, false);
     }
@@ -135,7 +135,7 @@ int runStart() {
     std::optional<JsonDoc> lastStatus;
     for (int i = 0; i < 60; ++i) {
         if (auto status = fetchStatus()) {
-            const bool done = !status->root().str("url").empty() || !status->root().str("networkError").empty();
+            const bool done = !status->root().str("serverStatus").empty() || !status->root().str("url").empty() || !status->root().str("networkError").empty();
             lastStatus = std::move(status);
             if (done) return emitStatus(*lastStatus, false);
         }

@@ -1,4 +1,5 @@
 #include "Session.h"
+#include <cstring>
 #include "Json.h"
 #include "media/TimerResolution.h"
 #include "Service.h"
@@ -44,7 +45,11 @@ bool Rtc::ensureHevcSupported() {
 }
 
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor,
-                 Input::InputSink inputSink, void* inputSinkCtx)
+                 Input::InputSink inputSink, void* inputSinkCtx
+#ifdef TAILREMOTE_ADDRESS_BOOK
+                 , std::optional<External> external
+#endif
+                 )
     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds, inputSink, inputSinkCtx),
       fps_(fps), maxBitrate_(maxBitrate),
       maxBitrateLimit_(std::max(kMinBitrateBps, maxBitrate)),
@@ -70,7 +75,18 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     cfg.mtu = 1200u;
     cfg.tailscale_only = 1;
 
-    transport_ = tailrtc_create(&cfg);
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    external_ = std::move(external);
+    if (external_) {
+        if (!external_->started || !external_->validInput || !externalActive()) return;
+        cfg.tailscale_only = 0;
+        cfg.mtu = 1150;
+        transport_ = tailrtc_create_external(&cfg, &external_->io);
+    } else
+#endif
+    {
+        transport_ = tailrtc_create(&cfg);
+    }
     if (!transport_) {
         return;
     }
@@ -80,6 +96,43 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     }
     http::globalTransferPacer().sessionStarted();
 }
+
+#ifdef TAILREMOTE_ADDRESS_BOOK
+bool Session::externalActive() const {
+    return external_ && external_->active && !closed_.load(std::memory_order_acquire) && external_->active();
+}
+
+bool Session::externalReady() {
+    return transport_ && externalActive() && tailrtc_transport_ready(transport_) == 0;
+}
+
+bool Session::externalReceive(const uint8_t* data, size_t len) {
+    // Drop a congested packet (zero), but end the session on a closed transport.
+    return transport_ && externalActive() && tailrtc_transport_receive(transport_, data, len) >= 0;
+}
+
+bool Session::externalTick() {
+    std::lock_guard lock(negotiation_);
+    if (!transport_ || !externalActive()) return false;
+    // The SDP offer alone must never start desktop or system audio capture.
+    if (pendingProfile_ && connected_.load(std::memory_order_acquire)) {
+        startVideoLocked(VideoCodec::H264, *pendingProfile_, fitPolicy_);
+        pendingProfile_.reset();
+        if (externalActive()) syncAudioLocked(pendingAudio_);
+    }
+    return externalActive();
+}
+
+bool Session::externalAudio(bool enabled) {
+    std::lock_guard lock(negotiation_);
+    if (!transport_ || !externalActive() || !started_.load(std::memory_order_acquire)) return false;
+    tailrtc_stats_t st{};
+    tailrtc_get_stats(transport_, &st);
+    if (!st.audio_enabled) return false;
+    syncAudioLocked(enabled);
+    return !enabled || loopback_.running();
+}
+#endif
 
 Session::~Session() {
     closeSession();
@@ -155,6 +208,13 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
     auto* self = static_cast<Session*>(ud);
     if (!data || len == 0 || self->closed_.load(std::memory_order_acquire)) return;
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    if (self->external_) {
+        // Never dispatch text, JSON, or privileged commands on this channel.
+        if (data[0] < 1 || data[0] > 6 || !self->started_.load(std::memory_order_acquire) ||
+            !self->external_->validInput(data, len) || !self->externalActive()) return;
+    }
+#endif
     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
     if (data[0] != '{') {
         if (data[0] >= 0x01 && data[0] <= 0x06) {
@@ -220,6 +280,14 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
             vf.is_avcc = 0; // WMF outputs Annex-B start-code NAL units
             vf.rtp_timestamp_90khz = rtpTs90k;
             vf.is_keyframe = p.key ? 1 : 0;
+#ifdef TAILREMOTE_ADDRESS_BOOK
+            if (external_) {
+                if (!connected_.load(std::memory_order_acquire) || !externalActive()) return;
+                if (tailrtc_send_video_frame_ex(transport_, &vf) > 0 &&
+                    !started_.exchange(true, std::memory_order_acq_rel)) external_->started();
+                return;
+            }
+#endif
             tailrtc_send_video_frame_ex(transport_, &vf);
         },
         [this](RECT b) { input_.setBounds(b); },
@@ -245,6 +313,9 @@ void Session::syncAudioLocked(bool wantAudio) {
         if (!loopback_.running()) {
             loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
                 if (!transport_ || !opusData || len == 0) return;
+#ifdef TAILREMOTE_ADDRESS_BOOK
+                if (external_ && (!started_.load(std::memory_order_acquire) || !externalActive())) return;
+#endif
                 tailrtc_send_audio_packet(transport_, opusData, len, rtpTs48k);
             });
         }
@@ -262,7 +333,17 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         errOut = "Session is closed";
         return false;
     }
-    if (ip.empty()) {
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    const bool external = external_.has_value();
+    if (external && (!externalActive() || direct || !ip.empty() || hdr || offered_.load() ||
+                     offer.find('\0') != std::string::npos)) {
+        errOut = "Invalid external session";
+        return false;
+    }
+#else
+    constexpr bool external = false;
+#endif
+    if (!external && ip.empty()) {
         errOut = direct ? "No local network interface IP available"
                         : "No Tailscale IPv4 address available";
         return false;
@@ -288,7 +369,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
     std::string answerBuf(32768, '\0');
 
     if (!offered_.load(std::memory_order_acquire)) {
-        const std::string requested = toUpperAscii(codec);
+        const std::string requested = external ? "H264" : toUpperAscii(codec);
         const bool autoSelect = requested.empty() || requested == "AUTO";
         const std::string prefUpper = toUpperAscii(preferredCodec);
         const bool asksH265 = (!autoSelect && (requested == "H265" || requested == "HEVC")) ||
@@ -307,11 +388,11 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
 
         tailrtc_set_preferred_codec(transport_, wantH265 ? "H265" : "H264");
         tailrtc_set_prefer_h265_main10(transport_, wantMain10 ? 1 : 0);
-        const bool tailscaleOnly = !direct && ip != "127.0.0.1" && ip != "::1";
+        const bool tailscaleOnly = !external && !direct && ip != "127.0.0.1" && ip != "::1";
         tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 
-        int rc = tailrtc_handle_offer(transport_, offer.c_str(), hostIps, 1,
+        int rc = tailrtc_handle_offer(transport_, offer.c_str(), external ? nullptr : hostIps, external ? 0 : 1,
                                       answerBuf.data(), answerBuf.size());
         if (rc != 0) {
             errOut = "Invalid SDP offer (code " + std::to_string(rc) + ")";
@@ -324,6 +405,12 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
 
         tailrtc_stats_t st{};
         tailrtc_get_stats(transport_, &st);
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        if (external && (!externalActive() || st.negotiated_codec != TAILRTC_CODEC_H264)) {
+            errOut = "External session unavailable";
+            return false;
+        }
+#endif
         negotiatedCodec_ = st.negotiated_codec;
         const VideoCodec encCodec = (negotiatedCodec_ == TAILRTC_CODEC_H265) ? VideoCodec::H265 : VideoCodec::H264;
         const H264Profile h264Profile = h264ProfileFromLevelId(st.negotiated_profile_level_id);
@@ -339,8 +426,16 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         const bool hdrPipeline = wantMain10 &&
                                  negotiatedCodec_ == TAILRTC_CODEC_H265 &&
                                  st.negotiated_h265_profile_id == 2;
-        startVideoLocked(encCodec, h264Profile, fitPolicy_, hdrPipeline);
-        syncAudioLocked(audio && st.audio_enabled != 0);
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        if (external) {
+            pendingProfile_ = h264Profile;
+            pendingAudio_ = audio && st.audio_enabled != 0;
+        } else
+#endif
+        {
+            startVideoLocked(encCodec, h264Profile, fitPolicy_, hdrPipeline);
+            syncAudioLocked(audio && st.audio_enabled != 0);
+        }
     } else {
         const std::string newUfrag = extractSdpAttr(offer, "a=ice-ufrag:");
         const std::string newPwd = extractSdpAttr(offer, "a=ice-pwd:");
@@ -394,6 +489,9 @@ void Session::configureStream(int fps, int cap) {
 
 bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor, std::string* err) {
     std::lock_guard lock(negotiation_);
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    if (external_ && !externalActive()) return false;
+#endif
     if (!rateConfigured_) {
         if (err) *err = "Stream is not ready";
         return false;
@@ -409,6 +507,9 @@ bool Session::switchDisplay(Display display, std::optional<int> fps, std::option
                             std::optional<std::string> expectedDisplayId) {
     std::lock_guard lock(negotiation_);
     if (closed_.load(std::memory_order_acquire) || !rateConfigured_) return false;
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    if (external_ && !externalActive()) return false;
+#endif
     if (expectedDisplayId && display_.id != *expectedDisplayId && display_.id != display.id) return true;
     VideoPipeline* vp = nullptr;
     {
@@ -463,11 +564,17 @@ void Session::displayChanged() {
 }
 
 void Session::sendMessage(const std::string& text) {
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    if (external_) return;
+#endif
     if (!transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
     tailrtc_send_datachannel(transport_, text.data(), text.size());
 }
 
 bool Session::expired() const {
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    if (external_ && !externalActive()) return true;
+#endif
     if (closed_.load(std::memory_order_acquire)) return true;
     if (!connected_.load(std::memory_order_acquire)) {
         return std::chrono::steady_clock::now() - created_ > std::chrono::seconds(40);

@@ -17,8 +17,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
-
-	"github.com/pion/ice/v4"
 )
 
 type Session struct {
@@ -31,7 +29,7 @@ type Session struct {
 	workers   sync.WaitGroup
 	handle    cgo.Handle
 	rtc       *C.tailrtc_t
-	endpoint  *endpoint
+	endpoint  *Path
 	out       chan []byte
 	started   atomic.Bool
 	connected chan struct{}
@@ -147,24 +145,11 @@ func (s *Session) Answer(offer string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
-	e, err := gather(ctx, s.cfg)
+	e, err := Prepare(ctx, s.cfg, offer, s.fail)
 	if err != nil {
 		return "", err
 	}
 	s.endpoint = e
-	// This generation cannot migrate or restart ICE. Loss of consent must
-	// stop the capture path even when signaling is still reachable.
-	if err = e.OnConnectionStateChange(func(state ice.ConnectionState) {
-		if state == ice.ConnectionStateDisconnected || state == ice.ConnectionStateFailed {
-			s.fail()
-		}
-	}); err != nil {
-		return "", errors.New("ICE state listener unavailable")
-	}
-	u, p, err := e.remote(offer)
-	if err != nil {
-		return "", err
-	}
 	in := C.CString(offer)
 	defer C.free(unsafe.Pointer(in))
 	answer := make([]byte, 65536)
@@ -176,34 +161,15 @@ func (s *Session) Answer(offer string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.workers.Go(func() { s.connect(e, u, p) })
+	s.workers.Go(func() { s.connect(e) })
 	return sdp, nil
 }
 
-func (s *Session) connect(e *endpoint, u, p string) {
-	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
-	defer cancel()
-	conn, err := e.Accept(ctx, u, p)
+func (s *Session) connect(e *Path) {
+	conn, err := e.Connect(s.ctx)
 	if err != nil {
 		s.fail()
 		return
-	}
-	pair, err := e.GetSelectedCandidatePair()
-	if err != nil || pair == nil || (s.cfg.Policy == "relay" && (pair.Local.Type() != ice.CandidateTypeRelay || pair.Remote.Type() != ice.CandidateTypeRelay)) {
-		s.fail()
-		return
-	}
-	if f := s.cfg.OnPair; f != nil {
-		f(pair.Local.Type().String(), pair.Remote.Type().String())
-	}
-	if f := s.cfg.OnRelayProtocol; f != nil {
-		protocol := "direct"
-		for _, stat := range e.GetLocalCandidatesStats() {
-			if stat.IP == pair.Local.Address() && stat.Port == pair.Local.Port() && stat.RelayProtocol != "" {
-				protocol = stat.RelayProtocol
-			}
-		}
-		f(protocol)
 	}
 	if s.ctx.Err() != nil || C.tailrtc_transport_ready(s.rtc) != 0 {
 		s.fail()

@@ -107,6 +107,7 @@ int runUrl() {
     if (!status) {
         return fail("TailRemote is not running. Run `tailremote start` first.");
     }
+    if (auto info = status->root().str("serverStatus"); !info.empty()) return fail(info);
     auto url = status->root().str("url");
     if (url.empty()) {
         auto reason = status->root().str("networkError");
