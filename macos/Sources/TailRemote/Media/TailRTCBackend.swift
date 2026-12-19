@@ -6,6 +6,16 @@ import OSLog
 import ScreenCaptureKit
 import VideoToolbox
 
+#if ADDRESS_BOOK
+protocol ExternalCaptureSink: AnyObject, Sendable {
+    var active: Bool { get }
+    var hasAudio: Bool { get }
+    var profileID: String { get }
+    func video(_ data: Data, timestamp: UInt32, keyframe: Bool) -> Bool
+    func audio(_ data: Data, timestamp: UInt32) -> Bool
+}
+#endif
+
 final class TailRTCBackend {
     static let supportedCodecs: [String] = {
         if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) {
@@ -146,6 +156,21 @@ final class TailRTCSession {
     var isHEVC: Bool = false
     var profileLevel: CFString = kVTProfileLevel_H264_High_5_0
     var contiguousScratch: [UInt8] = []
+
+    #if ADDRESS_BOOK
+    // The independently authorized transport owns its own TailRTC session.
+    // Reuse only the encoders here, without creating another UDP listener.
+    private(set) var externalStream: ExternalCaptureSink?
+
+    @MainActor
+    init(externalStream: ExternalCaptureSink, useSystemAudioCapture: Bool = true) {
+        self.useSystemAudioCapture = useSystemAudioCapture
+        self.externalStream = externalStream
+        profileLevel = Self.resolveH264ProfileAndLimits(externalStream.profileID).0
+        negotiationComplete = true
+        armKeyFrame()
+    }
+    #endif
 
     @MainActor
     init(useSystemAudioCapture: Bool = true) throws {

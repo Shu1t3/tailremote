@@ -24,6 +24,8 @@ for key in CFBundleVersion CFBundleShortVersionString; do
     /usr/libexec/PlistBuddy -c "Set :$key 2.3.1" "$app/Contents/Info.plist"
 done
 test -s "$app/Contents/Resources/Web/index.html"
+grep -q 'github.com/pion/ice/v4' "$app/Contents/Resources/BookTransport-LICENSES.txt"
+grep -aFq '/api/v2/ws/host' "$app/Contents/MacOS/TailRemote"
 grep -aFq 'trbook-update' "$app/Contents/MacOS/TailRemote"
 codesign -f -s - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"

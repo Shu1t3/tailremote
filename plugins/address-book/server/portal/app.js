@@ -28,6 +28,7 @@ const modal = $('dialog');
 let section = 'all', layout = local.read('layout', 'grid'), notice;
 const folded = new Set();
 const book = new Book(render, signedOut);
+let viewerChecked = false;
 const address = e => (e.host.includes(':') ? '[' + e.host + ']' : e.host) + ':' + e.port;
 const target = e => e.scheme + '://' + address(e);
 const byName = (a,b) => a.name.localeCompare(b.name, 'ru', {numeric:true});
@@ -40,6 +41,8 @@ function toast(message) {
   notice = setTimeout(() => $('toast').hidden = true, 3200);
 }
 function signedOut(message) {
+  viewerChecked = false;
+  $('byId').hidden = true;
   clearTimeout(expiry);
   $('approval').hidden = true;
   $('devicePin').value = '';
@@ -106,6 +109,18 @@ function render() {
   if (book.cursor === null) return;
   $('login').hidden = true;
   $('shell').hidden = false;
+  if (!book.online) {
+    viewerChecked = false;
+    $('byId').hidden = true;
+  } else if (!viewerChecked) {
+    viewerChecked = true;
+    book.request('capabilities').then(({serverMode}) => {
+      $('byId').hidden = !book.online || !serverMode?.connectById;
+      if (!$('byId').hidden && /^#probe=[0-9]{12}$/.test(location.hash)) {
+        location.replace('/viewer/' + location.hash);
+      }
+    }).catch(() => { viewerChecked = false; });
+  }
   for (const button of modal.querySelectorAll('form button.primary, #edit, #remove')) {
     if (!book.online) button.disabled = true;
     else if (button.dataset.offline) button.disabled = false;
@@ -459,7 +474,7 @@ $('approve').onsubmit = async event => {
   } finally { button.disabled = false; }
 };
 window.addEventListener('hashchange', () => {
-  if (approving || location.hash.startsWith('#access=')) location.reload();
+  if (approving || location.hash.startsWith('#access=') || location.hash.startsWith('#probe=')) location.reload();
 });
 
 $('auth').onsubmit = async event => {

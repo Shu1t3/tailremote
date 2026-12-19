@@ -455,7 +455,21 @@ typedef struct tailrtc_rtp_hist_entry_s {
     uint8_t data[TAILRTC_SLAB_SLOT_SIZE];
 } tailrtc_rtp_hist_entry_t;
 
+#define TAILRTC_RX_DEPTH 64u
+#define TAILRTC_RX_MAX 2048u
+typedef struct {
+    tailrtc_transport_t callbacks;
+    _Atomic int state; /* 0 waiting, 1 ready, 2 permanently closed */
+    tailrtc_mutex_t lock;
+    unsigned head, count;
+    uint16_t lengths[TAILRTC_RX_DEPTH];
+    uint8_t packets[TAILRTC_RX_DEPTH][TAILRTC_RX_MAX];
+} tailrtc_external_t;
+
+ssize_t tailrtc_send_datagram(tailrtc_t *rtc, const uint8_t *data, size_t len);
+
 struct tailrtc_s {
+    tailrtc_external_t *external;
     tailrtc_config_t config;
 
     tailrtc_sock_t sock;

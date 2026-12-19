@@ -68,6 +68,11 @@ if [[ "$configuration" == "release" ]]; then
     rm -rf "$ld_probe_dir"
 fi
 export TAILREMOTE_SKIP_WEBRTC=1
+if [[ "${TAILREMOTE_ADDRESS_BOOK:-0}" == 1 ]]; then
+    bridge="$PWD/.build/book-$arch"
+    ../plugins/address-book/macos/build-transport.sh "$bridge" "$arch"
+    build_flags+=(-Xswiftc -I -Xswiftc "$bridge" -Xlinker "$bridge/libBookTransport.a")
+fi
 swift build -c "$configuration" --arch "$arch" --product TailRemote "${build_flags[@]}"
 products=$(swift build -c "$configuration" --arch "$arch" --show-bin-path)
 app="$PWD/.build/TailRemote.app"
@@ -76,6 +81,11 @@ rm -rf "$app/Contents/Frameworks"
 mkdir -p "$app/Contents/"{MacOS,Resources,Library/LaunchDaemons}
 cp Packaging/Info.plist "$app/Contents/Info.plist"
 rm -f "$app/Contents/Resources/Assets.car"
+if [[ "${TAILREMOTE_ADDRESS_BOOK:-0}" == 1 ]]; then
+    cp "$bridge/BookTransport-LICENSES.txt" "$app/Contents/Resources/"
+else
+    rm -f "$app/Contents/Resources/BookTransport-LICENSES.txt"
+fi
 cp Packaging/TailRemote.icns "$app/Contents/Resources/"
 cp Packaging/com.reddawn.tailremote.daemon.plist "$app/Contents/Library/LaunchDaemons/"
 cp "$products/TailRemote" "$app/Contents/MacOS/"

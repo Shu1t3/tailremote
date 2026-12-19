@@ -1,0 +1,313 @@
+openapi: 3.1.0
+info:
+  title: Адресная книга TailRemote по ID
+  version: 2.0.0
+  description: |
+    Дополнение к API v1. Вход, выход, capabilities, папки, ручные закладки и аудит используют v1.
+    POST в /api/v2/devices подписываются ключом Ed25519 по правилам v1 с полным путём v2 и исходными байтами JSON.
+    Максимальный размер тела 16384 байта. Нужен HTTPS. В URL не передавать реквизиты доступа.
+security:
+  - session: []
+paths:
+  /api/v2/ws/host:
+    get:
+      operationId: signalHost
+      summary: Получить challenge WSS v1 без браузерного Origin и подтвердить ключ регистрации
+      security: []
+      responses:
+        '101': { description: Ожидается proof в течение 10 секунд }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/ws/viewer:
+    get:
+      operationId: signalViewer
+      summary: Подключить вкладку по WSS v1
+      parameters:
+        - { $ref: './openapi.yaml#/components/parameters/Origin' }
+      responses:
+        '101': { description: Ожидается bind с одноразовым билетом в течение 10 секунд }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/access-requests:
+    post:
+      operationId: requestByID
+      summary: Проверить совместимость и получить данные для сверки перед вводом PIN
+      parameters:
+        - { $ref: './openapi.yaml#/components/parameters/Origin' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [publicId, signalingVersion, policy, commands]
+              properties:
+                publicId: { $ref: '#/components/schemas/PublicID' }
+                signalingVersion: { const: 1 }
+                policy: { enum: [auto, relay] }
+                probe: { type: boolean, default: false }
+                commands: &commands
+                  type: array
+                  uniqueItems: true
+                  items: { enum: [status, start, offer, answer, candidate, end_candidates, quality, audio, display, stats, end] }
+      responses:
+        '201':
+          description: Запрос действует до 120 секунд. tabKey хранить только в памяти вкладки
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, publicId, name, tabKey, expiresAt, commands]
+                properties:
+                  id: { type: string }
+                  publicId: { $ref: '#/components/schemas/PublicID' }
+                  name: { type: string }
+                  tabKey: { type: string }
+                  expiresAt: { type: integer }
+                  commands: *commands
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/access-requests/{id}:
+    post:
+      operationId: approveByID
+      summary: Проверить PIN и дождаться подтверждения хоста
+      parameters:
+        - { $ref: './openapi.yaml#/components/parameters/Origin' }
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pin, tabKey]
+              properties:
+                pin: { type: string, pattern: '^[0-9]{6}$' }
+                tabKey: { type: string }
+      responses:
+        '200':
+          description: Тест либо данные для bind. Соедините tabKey и ticket через один символ подчёркивания
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [probe]
+                    properties: { probe: { const: true } }
+                  - type: object
+                    required: [ticket, sessionId, generation, expiresAt]
+                    properties:
+                      ticket: { type: string }
+                      sessionId: { type: string }
+                      generation: { type: string }
+                      expiresAt: { type: integer }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/ws/probe:
+    get:
+      operationId: checkWebSocket
+      summary: Проверить WSS через доверенный прокси после входа
+      description: |
+        Доступен только в независимом комплекте. Требуется WebSocket Upgrade.
+        Один текстовый ping, ответ pong и закрытие 1000. Тайм-аут 5 секунд.
+        Произвольные команды, медиаданные и параметры URL запрещены.
+      parameters:
+        - { $ref: './openapi.yaml#/components/parameters/Origin' }
+      responses:
+        '101': { description: Установлен диагностический WebSocket }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/devices:
+    get:
+      operationId: listRegisteredDevices
+      summary: Получить регистрации обоих режимов
+      responses:
+        '200':
+          description: Включает отозванные регистрации
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices: { type: array, items: { $ref: '#/components/schemas/Device' } }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+    post:
+      operationId: registerServerHost
+      summary: Зарегистрировать хост без адреса или повторить регистрацию с тем же ключом
+      security: [{ deviceSignature: [] }]
+      parameters: &signed
+        - { $ref: './openapi.yaml#/components/parameters/Origin' }
+        - { $ref: './openapi.yaml#/components/parameters/DeviceNonce' }
+        - { $ref: './openapi.yaml#/components/parameters/DeviceTime' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, platform, version, mode, signalingVersion, publicKey, secret]
+              properties:
+                name: { $ref: './openapi.yaml#/components/schemas/Name' }
+                platform: { $ref: '#/components/schemas/Platform' }
+                version: { type: string, minLength: 1, maxLength: 80 }
+                mode: { const: server }
+                signalingVersion: { const: 1 }
+                publicKey: { type: string, contentEncoding: base64 }
+                secret: { type: string, writeOnly: true }
+      responses:
+        '201': { $ref: '#/components/responses/Device' }
+        '200': { $ref: '#/components/responses/Device' }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/devices/{publicId}:
+    get:
+      operationId: lookupByPublicId
+      summary: Найти устройство по публичному ID после входа
+      parameters:
+        - name: publicId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/PublicID' }
+      responses:
+        '200': { $ref: '#/components/responses/Device' }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/devices/{id}/mode:
+    parameters: [{ $ref: './openapi.yaml#/components/parameters/ID' }]
+    post:
+      operationId: switchToServer
+      summary: Явно перевести регистрацию в server и удалить адрес прежнего транспорта
+      security: [{ deviceSignature: [] }]
+      parameters: *signed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [publicId, mode, secret, signalingVersion]
+              properties:
+                publicId: { $ref: '#/components/schemas/PublicID' }
+                mode: { const: server }
+                signalingVersion: { const: 1 }
+                secret: { type: string, writeOnly: true }
+      responses: &changed
+        '200': { $ref: '#/components/responses/Device' }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/devices/{id}/pin:
+    parameters: [{ $ref: './openapi.yaml#/components/parameters/ID' }]
+    post:
+      operationId: assignServerPin
+      summary: После добавления задать или сменить PIN локально на хосте
+      security: [{ deviceSignature: [] }]
+      parameters: *signed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi.yaml#/components/schemas/PinChange' }
+      responses: *changed
+  /api/v2/devices/{id}/revoke:
+    parameters: [{ $ref: './openapi.yaml#/components/parameters/ID' }]
+    post:
+      operationId: revokeServerHost
+      summary: Отозвать собственную регистрацию
+      security: [{ deviceSignature: [] }]
+      parameters: *signed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, maxProperties: 0 }
+      responses: *changed
+  /api/v2/snapshot:
+    get:
+      operationId: readServerBook
+      summary: Снимок книги с целями обоих типов
+      responses:
+        '200':
+          description: Снимок v2
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Snapshot' }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/changes:
+    get:
+      operationId: readServerChanges
+      summary: Получить до 250 изменений после курсора снимка v2
+      parameters:
+        - name: after
+          in: query
+          required: true
+          schema: { $ref: './openapi.yaml#/components/schemas/Cursor' }
+      responses:
+        '200':
+          description: Следующая страница
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Snapshot' }
+                  - type: object
+                    required: [deletedFolders, deletedEntries, more]
+                    properties:
+                      deletedFolders: { type: array, items: { type: string } }
+                      deletedEntries: { type: array, items: { type: string } }
+                      more: { type: boolean }
+        '410': { $ref: './openapi.yaml#/components/responses/Error' }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+components:
+  securitySchemes:
+    session: { $ref: './openapi.yaml#/components/securitySchemes/session' }
+    deviceSignature: { $ref: './openapi.yaml#/components/securitySchemes/deviceSignature' }
+  responses:
+    Device:
+      description: Регистрация и состояние, без ключей и реквизитов доступа
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Device' }
+  schemas:
+    PublicID:
+      type: string
+      pattern: '^[0-9]{12}$'
+      examples: ['001234567890']
+    Platform:
+      type: string
+      enum: [macos, windows, linux]
+    Device:
+      type: object
+      additionalProperties: false
+      required: [id, publicId, mode, name, platform, version, state, pinSet, revoked]
+      properties:
+        id: { type: string, description: Внутренний ID для подписанных операций }
+        publicId: { $ref: '#/components/schemas/PublicID' }
+        mode: { type: string, enum: [tailscale, server] }
+        name: { type: string }
+        platform: { $ref: '#/components/schemas/Platform' }
+        version: { type: string }
+        state: { type: string, enum: [registered, pin_required, control_disabled, online, offline, update_required, revoked] }
+        pinSet: { type: boolean }
+        revoked: { type: boolean }
+    ServerEntry:
+      type: object
+      additionalProperties: false
+      required: [id, version, deviceId, publicId, name, folderId, tags, note]
+      properties:
+        id: { type: string }
+        version: { type: integer, minimum: 1 }
+        deviceId: { type: string }
+        publicId: { $ref: '#/components/schemas/PublicID' }
+        name: { type: string }
+        folderId: { type: string }
+        tags: { type: array, items: { type: string } }
+        note: { type: string }
+    Snapshot:
+      type: object
+      required: [cursor, folders, entries]
+      properties:
+        cursor: { $ref: './openapi.yaml#/components/schemas/Cursor' }
+        folders: { type: array, items: { $ref: './openapi.yaml#/components/schemas/Folder' } }
+        entries:
+          type: array
+          items:
+            oneOf:
+              - { $ref: './openapi.yaml#/components/schemas/Entry' }
+              - { $ref: '#/components/schemas/ServerEntry' }

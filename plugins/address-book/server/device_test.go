@@ -53,7 +53,11 @@ func (f *deviceFixture) registration() string {
 }
 
 func (f *deviceFixture) signed(path, body string) *http.Request {
-	r := httptest.NewRequest("POST", testOrigin+deviceRoot+path, strings.NewReader(body))
+	return f.signedPath(deviceRoot+path, body)
+}
+
+func (f *deviceFixture) signedPath(path, body string) *http.Request {
+	r := httptest.NewRequest("POST", testOrigin+path, strings.NewReader(body))
 	ts, nonce := strconv.FormatInt(f.now.Unix(), 10), rand.Text()
 	msg := strings.Join([]string{"POST", r.URL.Path, ts, nonce, body}, "\n")
 	sig := ed25519.Sign(f.key, []byte(msg))

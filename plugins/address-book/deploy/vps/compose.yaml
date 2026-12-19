@@ -1,0 +1,54 @@
+name: tr-book-pilot
+
+services:
+  server:
+    build: ./runtime
+    restart: unless-stopped
+    environment:
+      TAILREMOTE_SERVER_SECRET: ${TAILREMOTE_SERVER_SECRET:?Set TAILREMOTE_SERVER_SECRET in .env}
+      TAILREMOTE_DISABLE_BOOK_CACHE: ${TAILREMOTE_DISABLE_BOOK_CACHE:-0}
+      TAILREMOTE_ORIGIN: ${TAILREMOTE_ORIGIN:-}
+      TAILREMOTE_LOOPBACK_ONLY: "1"
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/server", "healthcheck"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 10s
+
+  tailscale:
+    image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    restart: unless-stopped
+    network_mode: service:server
+    depends_on:
+      server:
+        condition: service_healthy
+        restart: true
+    environment:
+      TS_HOSTNAME: ${TS_HOSTNAME:-tailremote-book}
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: 127.0.0.1:9002
+    volumes:
+      - tailscale:/var/lib/tailscale
+      - ./serve:/config:ro
+    healthcheck:
+      test: ["CMD","wget","-q","-T","3","-O","/dev/null","http://127.0.0.1:9002/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+volumes:
+  data:
+  tailscale:

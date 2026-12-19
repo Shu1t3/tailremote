@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -42,5 +43,54 @@ func TestPortalBrowser(t *testing.T) {
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestViewerHooks(t *testing.T) {
+	read := func(name string) []byte {
+		data, err := os.ReadFile(filepath.Join("../../../web", name))
+		if os.IsNotExist(err) {
+			t.Skip("requires upstream web source")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	html, err := viewerHTML(read("index.html"), "relay.example.test")
+	if err != nil || !strings.Contains(string(html), "./bridge.js") || strings.Contains(string(html), "/api/status") || strings.Contains(string(html), "__trStatusFetch") {
+		t.Fatal("early status bypasses WSS adapter")
+	}
+	for _, name := range []string{"session.js", "app.js", "overlay.js", "input-sender.js"} {
+		src, err := viewerModule(name, read(name))
+		if err != nil || strings.Contains(string(src), "fetch(") || strings.Contains(string(src), "new RTCPeerConnection") {
+			t.Fatalf("unadapted module %s, %v", name, err)
+		}
+		if _, err := viewerModule(name, []byte("unknown version")); err == nil {
+			t.Fatal("unrecognized upstream allowed")
+		}
+	}
+	if _, err := viewerHTML([]byte("<script>bad</script>"), ""); err == nil {
+		t.Fatal("unrecognized HTML allowed")
+	}
+}
+
+func TestViewerAccess(t *testing.T) {
+	a := startTest(t, filepath.Join(t.TempDir(), "book.db"), "001234")
+	cookie := signIn(t, a)
+	call(t, a, 404, "GET", "/viewer/bridge.js", "", "", cookie)
+	a.signals = newSignalHub(nil)
+	for _, path := range []string{"/viewer/bridge.js", "/viewer/api.js", "/viewer/bridge.css", "/viewer/transfer.js"} {
+		for _, c := range []*http.Cookie{nil, cookie} {
+			req := httptest.NewRequest("GET", testOrigin+path, nil)
+			if c != nil {
+				req.AddCookie(c)
+			}
+			res := httptest.NewRecorder()
+			a.viewerResource(res, req)
+			if c == nil && res.Code != 401 || c != nil && (res.Code != 200 || !strings.Contains(res.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'")) {
+				t.Fatalf("viewer access %s: %d", path, res.Code)
+			}
+		}
 	}
 }

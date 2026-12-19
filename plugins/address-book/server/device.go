@@ -48,13 +48,20 @@ type pinChange struct {
 var validNonce = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
 var validPIN = regexp.MustCompile(`^[0-9]{6}$`)
 
-func deviceRoute(path string) (id, action, allowed string) {
-	if path == devicePath {
+func deviceRoute(path string, v2 bool) (id, action, allowed string) {
+	base := devicePath
+	if v2 {
+		base = devicesV2
+	}
+	if path == base {
 		return "", "register", "GET, POST"
 	}
-	rest, ok := strings.CutPrefix(path, devicePath+"/")
+	rest, ok := strings.CutPrefix(path, base+"/")
 	id, action, _ = strings.Cut(rest, "/")
-	if ok && id != "" && len(id) <= 128 && (action == "heartbeat" || action == "pin" || action == "revoke" || accessAction(action)) {
+	if v2 && ok && publicIDPattern.MatchString(rest) {
+		return rest, "lookup", "GET"
+	}
+	if ok && id != "" && len(id) <= 128 && (action == "pin" || action == "revoke" || (v2 && action == "mode") || (!v2 && (action == "heartbeat" || accessAction(action)))) {
 		return id, action, "POST"
 	}
 	return "", "", ""
@@ -67,7 +74,7 @@ func decodeDeviceBody(data []byte, to any) bool {
 	return len(data) > 0 && data[0] == '{' && d.Decode(to) == nil && d.Decode(new(any)) == io.EOF
 }
 
-func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action string) {
+func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action string, v2 bool) {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		fail(w, 415, "json_required")
 		return
@@ -81,15 +88,42 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 	ctx := r.Context()
 	var in enrollment
 	var pin pinChange
+	var change modeChange
 	var key []byte
 	switch action {
-	case "register":
+	case "register", "mode":
 		if wait := a.attempts.allow(r.RemoteAddr, now); wait > 0 {
 			w.Header().Set("Retry-After", strconv.FormatInt(wait, 10))
 			fail(w, 429, "rate_limited")
 			return
 		}
-		if !decodeDeviceBody(body, &in) {
+		if action == "mode" {
+			if !decodeDeviceBody(body, &change) || !publicIDPattern.MatchString(change.PublicID) {
+				fail(w, 400, "invalid_body")
+				return
+			}
+			if subtle.ConstantTimeCompare(digest(change.Secret), a.secret) != 1 {
+				fail(w, 401, "unauthorized")
+				return
+			}
+			if err = checkServerMode(change.Mode, change.Signaling); err != nil {
+				reportBookError(w, err)
+				return
+			}
+			break
+		}
+		if v2 {
+			var data serverEnrollment
+			if !decodeDeviceBody(body, &data) {
+				fail(w, 400, "invalid_body")
+				return
+			}
+			if err = checkServerMode(data.Mode, data.Signaling); err != nil {
+				reportBookError(w, err)
+				return
+			}
+			in = enrollment{Name: data.Name, Platform: data.Platform, PublicKey: data.PublicKey, Secret: data.Secret, deviceReport: deviceReport{Version: data.Version}}
+		} else if !decodeDeviceBody(body, &in) {
 			fail(w, 400, "invalid_body")
 			return
 		}
@@ -121,7 +155,7 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 	}
 	if action == "register" || action == "heartbeat" {
 		in.Host = strings.ToLower(in.Host)
-		if !validEndpoint(in.Host, in.Port) || !validText(in.Version, 80) {
+		if (!v2 && !validEndpoint(in.Host, in.Port)) || !validText(in.Version, 80) {
 			fail(w, 400, "invalid_address")
 			return
 		}
@@ -156,6 +190,26 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 		return
 	}
 	defer tx.Rollback()
+	mode := legacyMode
+	if v2 {
+		mode = serverMode
+	}
+	if id != "" {
+		var revoked bool
+		var storedMode string
+		if err = tx.QueryRowContext(ctx, "SELECT revoked,mode FROM devices WHERE id=?", id).Scan(&revoked, &storedMode); err != nil {
+			unavailable(w)
+			return
+		}
+		if revoked {
+			fail(w, 403, "device_revoked")
+			return
+		}
+		if action != "mode" && storedMode != mode {
+			fail(w, 409, "mode_conflict")
+			return
+		}
+	}
 	if accessAction(action) {
 		status, result, err := hostAccess(ctx, tx, id, action, body, a.now().Unix())
 		if err != nil {
@@ -178,20 +232,11 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 		return
 	}
 	status := 200
-	if id != "" {
-		var revoked bool
-		if err = tx.QueryRowContext(ctx, "SELECT revoked FROM devices WHERE id=?", id).Scan(&revoked); err != nil {
-			unavailable(w)
-			return
-		}
-		if revoked {
-			fail(w, 403, "device_revoked")
-			return
-		}
-	}
 	switch action {
 	case "register":
-		id, status, err = enroll(ctx, tx, key, in, now)
+		id, status, err = enroll(ctx, tx, key, in, mode, now)
+	case "mode":
+		err = switchToServer(ctx, tx, id, change.PublicID, now)
 	case "heartbeat":
 		err = heartbeat(ctx, tx, id, in.deviceReport, now)
 	case "pin":
@@ -203,10 +248,18 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 		reportBookError(w, err)
 		return
 	}
-	device, err := scanDevice(tx.QueryRowContext(ctx, publicDeviceSQL+" WHERE id=?", id), now)
+	var device any
+	if v2 {
+		device, err = scanV2(tx.QueryRowContext(ctx, deviceV2SQL+" WHERE id=?", id))
+	} else {
+		device, err = scanDevice(tx.QueryRowContext(ctx, publicDeviceSQL+" WHERE id=?", id), now)
+	}
 	if err != nil || tx.Commit() != nil {
 		unavailable(w)
 		return
+	}
+	if action == "pin" || action == "revoke" {
+		a.sweepSignals(false)
 	}
 	reply(w, status, device)
 }

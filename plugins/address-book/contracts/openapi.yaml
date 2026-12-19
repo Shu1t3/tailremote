@@ -178,6 +178,18 @@ paths:
                 required: [managedAccess, platforms]
                 properties:
                   managedAccess: { type: integer, const: 1 }
+                  serverMode:
+                    type: object
+                    description: Отсутствие поля исключает работу по ID. Проверяйте connectById до запроса PIN для входа.
+                    required: [apiVersion, registrationById, connectById, signalingVersion, platforms, commands, relay]
+                    properties:
+                      apiVersion: { type: integer, const: 2 }
+                      registrationById: { type: boolean }
+                      connectById: { type: boolean }
+                      signalingVersion: { type: integer, minimum: 1 }
+                      platforms: { type: array, items: { type: string } }
+                      commands: { type: array, items: { type: string } }
+                      relay: { type: boolean }
                   platforms:
                     type: array
                     items: { type: string, enum: [macos, windows, linux] }

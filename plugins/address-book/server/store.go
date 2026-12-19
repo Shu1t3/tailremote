@@ -106,7 +106,7 @@ func migrate(ctx context.Context, db *sql.DB, secret string, now int64) error {
 		if _, err = tx.ExecContext(ctx, schema); err != nil {
 			return err
 		}
-	case (version >= 1 && version <= 4) && app == 0x54524D54:
+	case (version >= 1 && version <= currentSchema) && app == 0x54524D54:
 	default:
 		return fmt.Errorf("unsupported database (application %d, schema %d)", app, version)
 	}
@@ -123,6 +123,11 @@ func migrate(ctx context.Context, db *sql.DB, secret string, now int64) error {
 	if version < 4 {
 		if _, err = tx.ExecContext(ctx, accessSchema); err != nil {
 			return err
+		}
+	}
+	if version < 5 {
+		if err = migrateDevices(ctx, tx); err != nil {
+			return fmt.Errorf("migrate devices: %w", err)
 		}
 	}
 	// Only derive a slow verifier at startup. Changing the environment must

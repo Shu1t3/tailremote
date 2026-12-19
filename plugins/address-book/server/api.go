@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -22,6 +23,9 @@ import (
 const cookieName = "__Host-tr-session"
 
 type api struct {
+	signals          *signalHub
+	trustedProxy     netip.Addr
+	probeAttempts    limiter
 	pinAttempts      limiter
 	approvalAttempts limiter
 	disableCache     bool
@@ -33,7 +37,7 @@ type api struct {
 }
 
 // A global cap bounds the per-source map even under high source churn.
-// Only the transport peer is trusted. Never accept arbitrary forwarding headers.
+// Forwarding headers are resolved once, before routing and rate limiting.
 type limiter struct {
 	mu      sync.Mutex
 	until   int64
@@ -78,11 +82,16 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	path := r.URL.Path
+	if a.trustedProxy.IsValid() && !a.acceptProxy(r) {
+		fail(w, 403, "invalid_proxy")
+		return
+	}
 	if a.portalRequest(w, r) {
 		return
 	}
 	book, allowed := matchBookRoute(path)
-	deviceID, action, methods := deviceRoute(path)
+	v2 := path == devicesV2 || strings.HasPrefix(path, devicesV2+"/")
+	deviceID, action, methods := deviceRoute(path, v2)
 	if action != "" {
 		allowed = methods
 	}
@@ -93,12 +102,33 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch path {
 	case "/readyz", "/api/v1/audit", "/api/v1/capabilities":
 		allowed = "GET"
+	case probePath:
+		if a.trustedProxy.IsValid() {
+			allowed = "GET"
+		}
 	case "/api/v1/auth":
 		allowed = "POST"
 	case "/api/v1/sessions/current":
 		allowed = "GET, DELETE"
 	case "/api/v1/sessions":
 		allowed = "DELETE"
+	}
+	signalID, signalChild := strings.CutPrefix(path, signalAccessPath+"/")
+	if !signalChild {
+		signalID = ""
+	}
+	signalPost := a.signals != nil && (path == signalAccessPath || signalChild && len(signalID) == 26 && !strings.Contains(signalID, "/"))
+	viewer := a.signals != nil && path == signalViewerPath
+	host := a.signals != nil && path == signalHostPath
+	if signalPost || host || viewer {
+		if r.URL.ForceQuery || r.URL.RawQuery != "" || r.URL.RawPath != "" {
+			fail(w, 400, "invalid_query")
+			return
+		}
+		allowed = "GET"
+		if signalPost {
+			allowed = "POST"
+		}
 	}
 	if allowed == "" {
 		fail(w, 404, "not_found")
@@ -109,7 +139,15 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "method_not_allowed")
 		return
 	}
-	if r.Method != "GET" {
+	if host {
+		if len(r.Header.Values("Origin")) != 0 {
+			fail(w, 403, "invalid_origin")
+			return
+		}
+		a.signalHostChannel(w, r)
+		return
+	}
+	if r.Method != "GET" || path == probePath || viewer {
 		expected := a.origin
 		if expected == "" {
 			expected = "https://" + r.Host
@@ -139,7 +177,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action != "" && r.Method == "POST" {
-		a.devicePost(w, r, deviceID, action)
+		a.devicePost(w, r, deviceID, action, v2)
 		return
 	}
 	cookie, err := r.Cookie(cookieName)
@@ -156,12 +194,36 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
+	if path == probePath {
+		a.probe(w, r, now)
+		return
+	}
+	if viewer {
+		a.signalViewer(w, r, s)
+		return
+	}
+	if signalPost {
+		a.signalAccess(w, r, s, signalID)
+		return
+	}
 	if path == "/api/v1/capabilities" {
-		reply(w, 200, map[string]any{"managedAccess": 1, "platforms": platforms})
+		commands := []string{}
+		relay := false
+		if a.signals != nil {
+			commands = signalCommands()
+			relay = a.signals.ice.available()
+		}
+		reply(w, 200, map[string]any{"managedAccess": 1, "platforms": platforms,
+			"serverMode": map[string]any{"apiVersion": 2, "registrationById": true, "connectById": a.signals != nil,
+				"signalingVersion": signalingVersion, "commands": commands, "platforms": platforms, "relay": relay}})
 		return
 	}
 	if hasRequest {
 		a.portalAccess(w, r, s, requestID)
+		return
+	}
+	if v2 {
+		a.readDevicesV2(w, r, deviceID)
 		return
 	}
 	if path == devicePath {
@@ -182,6 +244,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			unavailable(w)
 			return
 		}
+		a.sweepSignals(false)
 		setCookie(w, "", -1)
 		w.WriteHeader(204)
 		return

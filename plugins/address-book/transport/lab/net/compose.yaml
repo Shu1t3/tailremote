@@ -1,0 +1,67 @@
+name: tr70
+x-client: &client
+  init: true
+  cap_add: [NET_ADMIN]
+  volumes:
+    - ${LAB_DIR:?Set LAB_DIR}/bin:/lab:ro
+  working_dir: /lab
+  environment:
+    SSL_CERT_FILE: /lab/ca.crt
+  command: ["sleep","infinity"]
+services:
+  host:
+    image: tr70-host:latest
+    <<: *client
+    build:
+      context: .
+      target: host
+    networks:
+      default:
+        ipv4_address: 10.77.70.10
+  browser:
+    image: tr70-browser:latest
+    <<: *client
+    shm_size: 512m
+    build:
+      context: .
+      target: browser
+    networks:
+      default:
+        ipv4_address: 10.77.70.11
+  turn:
+    image: coturn/coturn:4.7.0@sha256:a00afb5b4890de4df22bbe70379c6b316685dffee297d53cac1271dcb91fab93
+    entrypoint: ["/usr/bin/turnserver"]
+    command:
+      - -n
+      - --listening-ip=10.77.70.12
+      - --relay-ip=10.77.70.12
+      - --listening-port=3478
+      - --tls-listening-port=5349
+      - --min-port=50000
+      - --max-port=50100
+      - --realm=tr70.invalid
+      - --lt-cred-mech
+      - --user=pilot:local-lab-only
+      - --fingerprint
+      - --no-cli
+      - --no-dtls
+      - --no-multicast-peers
+      - --no-tcp-relay
+      - --cert=/cert/turn.crt
+      - --pkey=/cert/turn.key
+      - --pidfile=/tmp/coturn.pid
+      - --log-file=stdout
+      - --relay-threads=1
+      - --verbose
+    volumes:
+      - ${LAB_DIR}/.net:/cert:ro
+    networks:
+      default:
+        ipv4_address: 10.77.70.12
+        aliases: [turn.tr70.invalid]
+networks:
+  default:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.77.70.0/24

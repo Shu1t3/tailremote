@@ -1,0 +1,38 @@
+{
+	admin off
+	persist_config off
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 20s
+			idle 90s
+		}
+	}
+	import /etc/caddy/options/*
+}
+
+http://127.0.0.1:2016 {
+	bind 127.0.0.1
+	respond /readyz 200
+}
+
+{$BOOK_DOMAIN} {
+	request_body {
+		max_size 64KB
+	}
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+	reverse_proxy server:8080 {
+		header_up X-Forwarded-For {remote_host}
+		header_up -Forwarded
+		header_up -X-Real-IP
+	}
+}
+
+{$TURN_DOMAIN} {
+	respond 404
+}

@@ -197,7 +197,7 @@ func (a *api) portalAccess(w http.ResponseWriter, r *http.Request, s session, re
 	err = tx.QueryRowContext(ctx, `SELECT d.id,d.name,d.host,d.port,d.pin_salt,d.pin_hash,a.expires_at
  FROM access_requests a JOIN devices d ON a.device_id=d.id JOIN sessions s ON s.id=?
  WHERE a.id=? AND a.session_id IS NULL AND a.expires_at>? AND s.expires_at>?
- AND d.revoked=0 AND d.pin_hash IS NOT NULL AND d.pending_host=''`, s.ID, requestID, now, now).Scan(&id, &name, &host, &port, &salt, &hash, &expires)
+ AND d.mode='tailscale' AND d.revoked=0 AND d.pin_hash IS NOT NULL AND d.pending_host=''`, s.ID, requestID, now, now).Scan(&id, &name, &host, &port, &salt, &hash, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, 403, "access_denied")
 		return

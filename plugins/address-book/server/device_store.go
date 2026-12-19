@@ -47,7 +47,7 @@ type registeredDevice struct {
 	Online      bool   `json:"online"`
 }
 
-const publicDeviceSQL = `SELECT id,name,host,port,platform,version,last_seen,pending_host,pending_port,pin_hash IS NOT NULL,revoked FROM devices`
+const publicDeviceSQL = `SELECT id,name,coalesce(host,''),coalesce(port,0),platform,version,last_seen,pending_host,pending_port,pin_hash IS NOT NULL,revoked FROM devices`
 
 func scanDevice(row interface{ Scan(...any) error }, now int64) (registeredDevice, error) {
 	var d registeredDevice
@@ -57,7 +57,7 @@ func scanDevice(row interface{ Scan(...any) error }, now int64) (registeredDevic
 }
 
 func listDevices(ctx context.Context, db *sql.DB, now int64) ([]registeredDevice, error) {
-	rows, err := db.QueryContext(ctx, publicDeviceSQL+" ORDER BY name,id")
+	rows, err := db.QueryContext(ctx, publicDeviceSQL+" WHERE mode='tailscale' ORDER BY name,id")
 	if err != nil {
 		return nil, err
 	}
@@ -95,29 +95,52 @@ func addressAvailable(ctx context.Context, tx *sql.Tx, host string, port int) er
 
 // Registration and the first book link commit together. Retrying with the
 // same key never recreates a deleted link or resets the PIN.
-func enroll(ctx context.Context, tx *sql.Tx, key []byte, in enrollment, now int64) (string, int, error) {
-	var id string
+func enroll(ctx context.Context, tx *sql.Tx, key []byte, in enrollment, mode string, now int64) (string, int, error) {
+	var id, storedMode string
 	var revoked bool
-	err := tx.QueryRowContext(ctx, "SELECT id,revoked FROM devices WHERE public_key=?", key).Scan(&id, &revoked)
+	err := tx.QueryRowContext(ctx, "SELECT id,revoked,mode FROM devices WHERE public_key=?", key).Scan(&id, &revoked, &storedMode)
 	if err == nil {
 		if revoked {
 			return "", 0, problem(403, "device_revoked")
+		}
+		if mode != storedMode {
+			return "", 0, problem(409, "mode_conflict")
+		}
+		if mode == serverMode {
+			_, err = tx.ExecContext(ctx, "UPDATE devices SET version=? WHERE id=?", in.Version, id)
+			return id, 200, err
 		}
 		return id, 200, heartbeat(ctx, tx, id, in.deviceReport, now)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", 0, err
 	}
-	if err = addressAvailable(ctx, tx, in.Host, in.Port); err != nil {
-		return "", 0, err
-	}
-	id = rand.Text()
-	_, err = tx.ExecContext(ctx, `INSERT INTO devices(id,public_key,name,host,port,platform,version,last_seen)
- VALUES(?,?,?,?,?,?,?,?)`, id, key, in.Name, in.Host, in.Port, in.Platform, in.Version, now)
+	publicID, err := newPublicID(ctx, tx)
 	if err != nil {
 		return "", 0, err
 	}
-	details, err := json.Marshal(entryDetails{DeviceID: id, Scheme: "https", Host: in.Host, Port: in.Port, Tags: []string{}})
+	id = rand.Text()
+	link := entryDetails{DeviceID: id, Tags: []string{}}
+	var host, port any
+	var lastSeen int64
+	switch mode {
+	case legacyMode:
+		if err = addressAvailable(ctx, tx, in.Host, in.Port); err != nil {
+			return "", 0, err
+		}
+		link.Scheme, link.Host, link.Port = "https", in.Host, in.Port
+		host, port, lastSeen = in.Host, in.Port, now
+	case serverMode:
+		link.PublicID = publicID
+	default:
+		return "", 0, problem(400, "invalid_mode")
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO devices(id,public_id,mode,public_key,name,host,port,platform,version,last_seen)
+ VALUES(?,?,?,?,?,?,?,?,?,?)`, id, publicID, mode, key, in.Name, host, port, in.Platform, in.Version, lastSeen)
+	if err != nil {
+		return "", 0, err
+	}
+	details, err := json.Marshal(link)
 	if err != nil {
 		return "", 0, err
 	}
@@ -161,7 +184,10 @@ func checkDeviceLink(ctx context.Context, tx *sql.Tx, item *bookItem, previous s
 	var host string
 	var port int
 	var revoked bool
-	if err := tx.QueryRowContext(ctx, "SELECT host,port,revoked FROM devices WHERE id=?", d.DeviceID).Scan(&host, &port, &revoked); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT host,port,revoked FROM devices WHERE id=? AND mode='tailscale'", d.DeviceID).Scan(&host, &port, &revoked); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return problem(404, "not_found")
+		}
 		return err
 	}
 	if revoked && previous == "" {

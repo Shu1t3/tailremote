@@ -1,3 +1,6 @@
+#if ADDRESS_BOOK
+import TailAddressBook
+#endif
 import AppKit
 import Foundation
 
@@ -85,8 +88,11 @@ enum TailRemoteCLI {
 
     @inline(never)
     private static func runStart(args: [String]) -> Int32 {
-        if let status = fetchStatus(), rawStr(status, "url") != nil {
-            return emitStatus(status, includePeers: false)
+        if let status = fetchStatus() {
+            #if ADDRESS_BOOK
+            if status["serverStatus"] != nil { return emitStatus(status, includePeers: false) }
+            #endif
+            if rawStr(status, "url") != nil { return emitStatus(status, includePeers: false) }
         }
 
         let appURL = resolveAppBundleURL()
@@ -100,6 +106,9 @@ enum TailRemoteCLI {
         for _ in 0..<60 {
             if let status = fetchStatus() {
                 lastStatus = status
+                #if ADDRESS_BOOK
+                if status["serverStatus"] != nil { return emitStatus(status, includePeers: false) }
+                #endif
                 if let url = rawStr(status, "url"), !url.isEmpty {
                     return emitStatus(status, includePeers: false)
                 }
@@ -132,6 +141,9 @@ enum TailRemoteCLI {
         guard let status = fetchStatus() else {
             return fail(notRunningMsg)
         }
+        #if ADDRESS_BOOK
+        if let server = rawStr(status, "serverStatus") { return fail(server) }
+        #endif
         guard let url = rawStr(status, "url"), !url.isEmpty else {
             return fail(rawStr(status, "networkError") ?? "Tailscale HTTPS URL is not ready yet.")
         }
@@ -143,6 +155,11 @@ enum TailRemoteCLI {
     private static func runStatus() -> Int32 {
         guard let status = fetchStatus() else {
             fputs("Status:   Not running\n", stderr)
+            #if ADDRESS_BOOK
+            if DeviceRegistration.requiresServerMode(SettingsStore.defaultURL.appendingPathExtension("managed")) {
+                return fail(notRunningMsg)
+            }
+            #endif
             emitPeers(stream: stderr)
             fputs("\nAction required:\n  - TailRemote is not running. Run `tailremote start`.\n", stderr)
             return 1
@@ -419,6 +436,12 @@ enum TailRemoteCLI {
 
     @inline(never)
     private static func emitStatus(_ status: NSDictionary, includePeers: Bool) -> Int32 {
+        #if ADDRESS_BOOK
+        if let server = rawStr(status, "serverStatus") {
+            out(server)
+            return 0
+        }
+        #endif
         let screenRecording = boolVal(status, "screenRecording")
         let accessibility = boolVal(status, "accessibility")
         let url = rawStr(status, "url")

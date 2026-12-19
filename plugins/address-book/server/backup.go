@@ -100,7 +100,7 @@ func checkSnapshot(ctx context.Context, path string, restoring bool) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if appID != 0x54524D54 || (version < 1 || version > 4) {
+	if appID != 0x54524D54 || (version < 1 || version > currentSchema) {
 		return errors.New("unsupported TailRemote snapshot")
 	}
 	if version >= 2 {
@@ -118,12 +118,22 @@ func checkSnapshot(ctx context.Context, path string, restoring bool) error {
 		}
 		rows.Close()
 	}
-	if version == 4 {
+	if version >= 4 {
 		rows, err := db.QueryContext(ctx, "SELECT id,device_id,session_id,lease_id,expires_at,started FROM access_requests LIMIT 0")
 		if err != nil {
 			return err
 		}
 		rows.Close()
+	}
+	if version >= 5 {
+		rows, err := db.QueryContext(ctx, "SELECT public_id,mode FROM devices LIMIT 0")
+		if err != nil {
+			return err
+		}
+		rows.Close()
+	}
+	if err := checkForeignKeys(ctx, db); err != nil {
+		return err
 	}
 	var result string
 	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&result); err != nil {
@@ -133,7 +143,7 @@ func checkSnapshot(ctx context.Context, path string, restoring bool) error {
 		return errors.New("SQLite snapshot failed integrity check")
 	}
 	if restoring {
-		if version == 4 {
+		if version >= 4 {
 			if _, err = db.ExecContext(ctx, "PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; DELETE FROM access_requests"); err != nil {
 				return err
 			}

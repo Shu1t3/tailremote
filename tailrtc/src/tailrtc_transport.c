@@ -177,15 +177,84 @@ void tailrtc_wake_io_thread(tailrtc_t *rtc)
 #endif
 }
 
+int tailrtc_transport_ready(tailrtc_t *rtc)
+{
+    int waiting = 0;
+    if (!rtc || !rtc->external || !rtc->has_offer || atomic_load(&rtc->stop_flag) ||
+        !atomic_compare_exchange_strong(&rtc->external->state, &waiting, 1)) {
+        return -1;
+    }
+    tailrtc_wake_io_thread(rtc);
+    return 0;
+}
+
+void tailrtc_transport_closed(tailrtc_t *rtc)
+{
+    if (rtc && rtc->external && atomic_exchange(&rtc->external->state, 2) != 2) {
+        tailrtc_wake_io_thread(rtc);
+    }
+}
+
+int tailrtc_transport_receive(tailrtc_t *rtc, const uint8_t *data, size_t len)
+{
+    if (!rtc || !rtc->external || !data || !len || len > TAILRTC_RX_MAX ||
+        atomic_load(&rtc->stop_flag) || atomic_load(&rtc->external->state) != 1) {
+        return -1;
+    }
+    tailrtc_external_t *ext = rtc->external;
+    tailrtc_mutex_lock(&ext->lock);
+    if (ext->count == TAILRTC_RX_DEPTH) {
+        tailrtc_mutex_unlock(&ext->lock);
+        return 0;
+    }
+    unsigned idx = (ext->head + ext->count++) % TAILRTC_RX_DEPTH;
+    memcpy(ext->packets[idx], data, len);
+    ext->lengths[idx] = (uint16_t)len;
+    tailrtc_mutex_unlock(&ext->lock);
+    tailrtc_wake_io_thread(rtc);
+    return (int)len;
+}
+
+static ssize_t pop_datagram(tailrtc_external_t *ext, uint8_t *data)
+{
+    size_t len = 0;
+    tailrtc_mutex_lock(&ext->lock);
+    if (ext->count && atomic_load(&ext->state) == 1) {
+        len = ext->lengths[ext->head];
+        memcpy(data, ext->packets[ext->head], len);
+        ext->head = (ext->head + 1) % TAILRTC_RX_DEPTH;
+        ext->count--;
+    }
+    tailrtc_mutex_unlock(&ext->lock);
+    return (ssize_t)len;
+}
+
+ssize_t tailrtc_send_datagram(tailrtc_t *rtc, const uint8_t *data, size_t len)
+{
+    if (!rtc->external) {
+        return tailrtc_sendto(rtc->sock, data, len, 0,
+                              (const struct sockaddr *)&rtc->remote_addr, rtc->remote_addr_len);
+    }
+    tailrtc_transport_t *t = &rtc->external->callbacks;
+    int n = atomic_load(&rtc->external->state) == 1 ? t->send(t->ctx, data, len) : -1;
+    if (n > 0 && (size_t)n == len) return n;
+    if (n != 0) tailrtc_transport_closed(rtc);
+    /* Reuse the UDP pacer's bounded retry and stale-frame drop policy. */
+#if defined(_WIN32)
+    WSASetLastError(n == 0 ? WSAENOBUFS : WSAECONNRESET);
+#else
+    errno = n == 0 ? ENOBUFS : ECONNRESET;
+#endif
+    return -1;
+}
+
 int tailrtc_dtls_udp_send_cb(void *ctx, const uint8_t *buf, size_t len)
 {
     tailrtc_t *rtc = (tailrtc_t *)ctx;
-    if (!rtc || !rtc->has_remote_addr || !tailrtc_sock_is_valid(rtc->sock)) {
+    if (!rtc || !rtc->has_remote_addr || (!rtc->external && !tailrtc_sock_is_valid(rtc->sock))) {
         return -1;
     }
-    ssize_t n = tailrtc_sendto(rtc->sock, buf, len, 0,
-                               (const struct sockaddr *)&rtc->remote_addr,
-                               rtc->remote_addr_len);
+    ssize_t n = tailrtc_send_datagram(rtc, buf, len);
     if (!rtc->local_is_dtls_server && !rtc->dtls_rx_seen &&
         !atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
         for (size_t i = 0; i < rtc->pending_peer_count; i++) {
@@ -410,7 +479,7 @@ static void *io_thread_main(void *arg)
     tailrtc_mutex_lock(&rtc->send_lock);
     tailrtc_mutex_unlock(&rtc->send_lock);
 
-    uint8_t rx_buf[2048];
+    uint8_t rx_buf[TAILRTC_RX_MAX];
     uint8_t stun_resp[128];
 
     uint64_t last_stun_ms = 0;
@@ -438,7 +507,7 @@ static void *io_thread_main(void *arg)
         } else {
             poll_timeout_ms = (tx_backpressure == 2) ? 2 : 15;
         }
-        int pr = WSAPoll(fds, 2, poll_timeout_ms);
+        int pr = WSAPoll(fds + (rtc->external != NULL), rtc->external ? 1 : 2, poll_timeout_ms);
         if (pr == SOCKET_ERROR && WSAGetLastError() != WSAEINTR) {
             break;
         }
@@ -498,6 +567,19 @@ static void *io_thread_main(void *arg)
             sock_readable = (fds[0].revents & POLLIN) != 0;
         }
 #endif
+        if (rtc->external) {
+            int state = atomic_load(&rtc->external->state);
+            if (state == 2) {
+                atomic_store(&rtc->ice_connected, 0);
+                notify_disconnected_once(rtc);
+                break;
+            }
+            if (state == 1) {
+                rtc->has_remote_addr = 1;
+                atomic_store(&rtc->ice_connected, 1);
+                sock_readable = 1;
+            }
+        }
         if (sock_readable) {
             for (;;) {
                 if (atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
@@ -505,8 +587,9 @@ static void *io_thread_main(void *arg)
                 }
                 struct sockaddr_storage raw_from;
                 socklen_t raw_from_len = sizeof(raw_from);
-                ssize_t n = tailrtc_recvfrom(rtc->sock, rx_buf, sizeof(rx_buf), 0,
-                                             (struct sockaddr *)&raw_from, &raw_from_len);
+                ssize_t n = rtc->external ? pop_datagram(rtc->external, rx_buf) :
+                    tailrtc_recvfrom(rtc->sock, rx_buf, sizeof(rx_buf), 0,
+                                     (struct sockaddr *)&raw_from, &raw_from_len);
                 if (n <= 0) {
 #if defined(_WIN32)
                     if (n < 0 && WSAGetLastError() == WSAEMSGSIZE) {
@@ -516,19 +599,20 @@ static void *io_thread_main(void *arg)
                     break;
                 }
 
-                if (atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) &&
+                if (!rtc->external && atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) &&
                     !tailrtc_is_tailscale_sockaddr(&raw_from)) {
                     continue;
                 }
 
                 struct sockaddr_storage from;
                 socklen_t from_len = 0;
-                if (tailrtc_normalize_peer_addr(rtc, &raw_from, &from, &from_len) != 0) {
+                if (!rtc->external && tailrtc_normalize_peer_addr(rtc, &raw_from, &from, &from_len) != 0) {
                     continue;
                 }
 
                 tailrtc_pkt_kind_t kind = tailrtc_demux_packet(rx_buf, (size_t)n);
                 if (kind == TAILRTC_PKT_STUN) {
+                    if (rtc->external) continue;
                     int is_req = 0, use_cand = 0, is_resp = 0, matched_tx_idx = -1, stun_err = 0;
                     int rlen = tailrtc_stun_handle_packet(
                         rx_buf, (size_t)n, (const struct sockaddr *)&from,
@@ -640,7 +724,7 @@ static void *io_thread_main(void *arg)
                     if (!atomic_load_explicit(&rtc->dtls_failed, memory_order_relaxed) &&
                         atomic_load_explicit(&rtc->ice_connected, memory_order_acquire) &&
                         rtc->has_remote_addr) {
-                        int from_active = sockaddr_eq_storage(&from, &rtc->remote_addr);
+                        int from_active = rtc->external || sockaddr_eq_storage(&from, &rtc->remote_addr);
                         if (!from_active &&
                             !rtc->dtls_rx_seen &&
                             !atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
@@ -676,7 +760,7 @@ static void *io_thread_main(void *arg)
 
         /* RFC 7675 §5.1: 30-second STUN consent freshness — enforce BEFORE draining TX slab */
         if (atomic_load_explicit(&rtc->connected, memory_order_relaxed) &&
-            rtc->last_consent_ms > 0 &&
+            !rtc->external && rtc->last_consent_ms > 0 &&
             now > rtc->last_consent_ms &&
             (now - rtc->last_consent_ms) > 30000ULL) {
             notify_disconnected_once(rtc);
@@ -706,7 +790,7 @@ static void *io_thread_main(void *arg)
         int ice_up = atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed);
         uint64_t stun_interval = !ice_up ? 50ULL :
             (has_unverified_pending_peer(rtc) ? 250ULL : 5000ULL);
-        if (now - last_stun_ms >= stun_interval) {
+        if (!rtc->external && now - last_stun_ms >= stun_interval) {
             send_outbound_stun_checks(rtc);
             last_stun_ms = now;
         }

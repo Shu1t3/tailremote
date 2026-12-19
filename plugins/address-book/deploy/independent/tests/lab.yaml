@@ -1,0 +1,25 @@
+services:
+  init:
+    environment: {LAB_ONLY: "1"}
+  coturn:
+    environment: {LAB_ONLY: "1"}
+    ports: !reset []
+  pebble:
+    image: ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+    command: ["-config", "/conf.json"]
+    environment: {PEBBLE_VA_NOSLEEP: "1", PEBBLE_WFE_NONCEREJECT: "0"}
+    volumes: ["${LAB_FILES}/pebble.json:/conf.json:ro"]
+    networks: [edge]
+  caddy:
+    depends_on:
+      pebble: {condition: service_started}
+    ports: !reset []
+    networks:
+      edge:
+        aliases: [book.lab.test, turn.lab.test]
+    volumes:
+      - "${LAB_FILES}/ca.pem:/pebble.pem:ro"
+      - "${LAB_FILES}/acme:/etc/caddy/options/acme:ro"
+networks:
+  edge: {internal: true}
+  relay: {internal: true}

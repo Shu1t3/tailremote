@@ -20,9 +20,15 @@ import (
 	"unicode/utf8"
 )
 
-type bookRoute struct{ kind, id string }
+type bookRoute struct {
+	kind, id string
+	v2       bool
+}
 
 func matchBookRoute(path string) (bookRoute, string) {
+	if path == "/api/v2/snapshot" || path == "/api/v2/changes" {
+		return bookRoute{kind: strings.TrimPrefix(path, "/api/v2/"), v2: true}, "GET"
+	}
 	resource, ok := strings.CutPrefix(path, "/api/v1/")
 	if !ok {
 		return bookRoute{}, ""
@@ -31,14 +37,14 @@ func matchBookRoute(path string) (bookRoute, string) {
 	switch kind {
 	case "snapshot", "changes":
 		if !single {
-			return bookRoute{kind, ""}, "GET"
+			return bookRoute{kind: kind}, "GET"
 		}
 	case "entries", "folders":
 		if !single {
-			return bookRoute{kind, ""}, "POST"
+			return bookRoute{kind: kind}, "POST"
 		}
 		if id != "" && !strings.Contains(id, "/") {
-			return bookRoute{kind, id}, "GET, PUT, DELETE"
+			return bookRoute{kind: kind, id: id}, "GET, PUT, DELETE"
 		}
 	}
 	return bookRoute{}, ""
@@ -100,7 +106,7 @@ func (a *api) handleBook(w http.ResponseWriter, r *http.Request, route bookRoute
 				return
 			}
 		}
-		result, err = readBook(ctx, tx, after)
+		result, err = readBook(ctx, tx, after, route.v2)
 	default:
 		var item bookItem
 		status, item, err = route.perform(r, tx, input, sid, now, q)
@@ -142,7 +148,9 @@ func reportBookError(w http.ResponseWriter, err error) {
 
 func loadItem(ctx context.Context, tx *sql.Tx, kind, id string) (bookItem, error) {
 	var item bookItem
-	err := tx.QueryRowContext(ctx, "SELECT id,version,name,coalesce(parent,''),details FROM book_items WHERE kind=? AND id=?", kind, id).Scan(&item.ID, &item.Version, &item.name, &item.parent, &item.details)
+	// This lookup serves all v1 item routes, including idempotent retries.
+	err := tx.QueryRowContext(ctx, `SELECT id,version,name,coalesce(parent,''),details FROM book_items
+ WHERE kind=? AND id=? AND CASE WHEN kind='entries' THEN json_type(details,'$.publicId') IS NULL ELSE 1 END`, kind, id).Scan(&item.ID, &item.Version, &item.name, &item.parent, &item.details)
 	return item, err
 }
 
@@ -260,8 +268,12 @@ func decodeBookItem(w http.ResponseWriter, r *http.Request, kind string) (bookIt
 		}
 		out.name, out.parent = strings.TrimSpace(in.Name), in.ParentID
 	} else {
-		var in entryInput
-		if d.Decode(&in) != nil {
+		// Even an empty or null publicId belongs exclusively to v2.
+		var in struct {
+			entryInput
+			PublicID json.RawMessage `json:"publicId"`
+		}
+		if d.Decode(&in) != nil || in.PublicID != nil {
 			return out, invalid
 		}
 		out.name, out.parent = strings.TrimSpace(in.Name), in.FolderID

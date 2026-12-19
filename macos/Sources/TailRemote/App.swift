@@ -1,5 +1,6 @@
 #if ADDRESS_BOOK
 import TailAddressBook
+extension ServerCapture: IndependentCapture {}
 #endif
 import AppKit
 import Carbon
@@ -144,6 +145,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         #if ADDRESS_BOOK
         if !uiTestMode {
+            if registration.serverMode {
+                registration.independent.makeCapture = { ServerCapture() }
+                registration.start()
+                Task {
+                    do { try await server.runStatusOnly { [registration] in await registration.serverStatus } }
+                    catch { startupError = error.localizedDescription }
+                }
+                if !loginLaunch { registration.openServer() }
+                return
+            }
             host.media.onSessionConnected = { [weak server] id in Task { await server?.mediaConnected(id) } }
             host.media.onSessionEnded = { [weak server] id in Task { await server?.mediaEnded(id) } }
             registration.start()
@@ -375,6 +386,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        #if ADDRESS_BOOK
+        if registration.serverMode {
+            menu.addItem(withTitle: startupError ?? registration.serverStatus, action: nil, keyEquivalent: "")
+            registration.addMenuItem(to: menu)
+            menu.addItem(.separator())
+            menu.addItem(withTitle: AppLanguage.t("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            return
+        }
+        #endif
         let title = startupError ?? (host.access == nil
             ? AppLanguage.t("menu.local")
             : AppLanguage.t("menu.connected", ["count": "\(host.media.sessionCount)"]))
@@ -424,6 +444,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        #if ADDRESS_BOOK
+        guard !registration.serverMode else { return }
+        #endif
         menuDiscoveryGen &+= 1
         openMenu = menu
         let gen = menuDiscoveryGen
@@ -685,6 +708,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func showMainWindow(refreshPeers: Bool) {
+        #if ADDRESS_BOOK
+        if registration.serverMode {
+            registration.openServer()
+            return
+        }
+        #endif
         if mainWindow == nil {
             let model = HubViewModel(
                 host: host,

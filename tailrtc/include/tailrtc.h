@@ -86,6 +86,34 @@ typedef struct tailrtc_stats_s {
  */
 tailrtc_t *tailrtc_create(const tailrtc_config_t *config);
 
+/* Optional single-session datagram path. The caller owns ICE, candidate
+ * signaling and consent checks. Pass NULL, 0 for host addresses to
+ * tailrtc_handle_offer, then supply ICE parameters in its candidate-free
+ * answer. There is no UDP fallback. DTLS and SRTP remain in TailRTC.
+ *
+ * The table is copied on success. send must not block or retain data.
+ * Return len on success, 0 on congestion, negative on transport failure.
+ * close is called exactly once after I/O stops. It must stop and join all
+ * callers of ready/receive/closed before returning. Do not reenter destroy.
+ */
+#define TAILRTC_TRANSPORT_VERSION 1u
+typedef struct tailrtc_transport_s {
+    uint32_t version;
+    uint32_t size;
+    void *ctx;
+    int (*send)(void *ctx, const uint8_t *data, size_t len);
+    void (*close)(void *ctx);
+} tailrtc_transport_t;
+
+tailrtc_t *tailrtc_create_external(const tailrtc_config_t *config,
+                                   const tailrtc_transport_t *transport);
+/* After handle_offer returns, notify readiness once (0 on success), then
+ * deliver selected-pair packets. Receive copies len bytes (max 2048) and
+ * returns len, 0 for queue overflow, or -1 on invalid/closed input. */
+int tailrtc_transport_ready(tailrtc_t *rtc);
+int tailrtc_transport_receive(tailrtc_t *rtc, const uint8_t *data, size_t len);
+void tailrtc_transport_closed(tailrtc_t *rtc);
+
 /*
  * Stops the background I/O thread, closes the socket, and frees all resources.
  * Safe to call with NULL.

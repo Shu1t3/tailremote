@@ -100,6 +100,13 @@ actor HostHTTPServer {
     private let commitManagedSession: (@Sendable (String) async -> Void)?
     #if ADDRESS_BOOK
     private var access: ManagedAccess?
+    private var localStatus: (@Sendable () async -> String)?
+
+    // Keep the updater's local readiness check without exposing web routes.
+    func runStatusOnly(_ status: @escaping @Sendable () async -> String) async throws {
+        localStatus = status
+        try await run()
+    }
     #if DEBUG
     func installTestAccess(_ value: ManagedAccess) { if managed { access = value } }
     #endif
@@ -336,6 +343,14 @@ actor HostHTTPServer {
         let localSecretOk = !localKey.isEmpty
             && headers["x-tailremote-local"].map { DirectNetworkConfig.constantTimeEqual($0, localKey) } == true
         let local = host == localAuthority && headers["x-forwarded-for"] == nil && localSecretOk
+        #if ADDRESS_BOOK
+        if let localStatus {
+            guard local, request.method == "GET", request.path == "/api/status" else {
+                return .error("Local status only.", status: 403)
+            }
+            return (try? .json(["serverStatus": await localStatus()])) ?? .error("Unavailable.", status: 503)
+        }
+        #endif
         let origin = (local ? "http://" : "https://") + host
         let isVerifiedRemote = !local
             && origin == remoteOrigin

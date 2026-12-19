@@ -1,0 +1,5 @@
+**
+!server-amd64
+!server-arm64
+!data/
+!data/.keep

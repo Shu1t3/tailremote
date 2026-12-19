@@ -152,6 +152,12 @@ static int offer_video_send_enabled(const tailrtc_sdp_offer_t *offer)
 
 void tailrtc_free_resources(tailrtc_t *rtc)
 {
+    if (rtc->external) {
+        tailrtc_transport_t *t = &rtc->external->callbacks;
+        t->close(t->ctx);
+        tailrtc_mutex_destroy(&rtc->external->lock);
+        free(rtc->external);
+    }
     tailrtc_srtp_t *srtp = atomic_exchange_explicit(&rtc->srtp, NULL, memory_order_acq_rel);
     if (srtp) {
         tailrtc_srtp_destroy(srtp);
@@ -190,7 +196,60 @@ void tailrtc_free_resources(tailrtc_t *rtc)
     free(rtc);
 }
 
-tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
+static int init_udp_socket(tailrtc_t *rtc)
+{
+    int dual_stack = 0;
+    rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (tailrtc_sock_is_valid(rtc->sock)) {
+        int v6only = 0;
+        if (tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) == 0) {
+            struct sockaddr_in6 bind6;
+            memset(&bind6, 0, sizeof(bind6));
+            bind6.sin6_family = AF_INET6;
+            bind6.sin6_addr = in6addr_any;
+            bind6.sin6_port = 0;
+            if (bind(rtc->sock, (struct sockaddr *)&bind6, sizeof(bind6)) == 0) {
+                socklen_t alen6 = sizeof(bind6);
+                if (getsockname(rtc->sock, (struct sockaddr *)&bind6, &alen6) == 0) {
+                    rtc->local_port = ntohs(bind6.sin6_port);
+                    dual_stack = 1;
+                }
+            }
+        }
+        if (!dual_stack) {
+            tailrtc_sock_close(rtc->sock);
+            rtc->sock = TAILRTC_INVALID_SOCK;
+        }
+    }
+    if (!dual_stack) {
+        rtc->sock = socket(AF_INET, SOCK_DGRAM, 0);
+        if (!tailrtc_sock_is_valid(rtc->sock)) {
+            return -1;
+        }
+        struct sockaddr_in bind4;
+        memset(&bind4, 0, sizeof(bind4));
+        bind4.sin_family = AF_INET;
+        bind4.sin_addr.s_addr = htonl(INADDR_ANY);
+        bind4.sin_port = 0;
+        if (bind(rtc->sock, (struct sockaddr *)&bind4, sizeof(bind4)) != 0) {
+            return -1;
+        }
+        socklen_t alen4 = sizeof(bind4);
+        if (getsockname(rtc->sock, (struct sockaddr *)&bind4, &alen4) != 0) {
+            return -1;
+        }
+        rtc->local_port = ntohs(bind4.sin_port);
+    }
+    rtc->is_dual_stack = dual_stack;
+    set_nonblocking(rtc->sock);
+    disable_udp_connreset(rtc->sock);
+    int buf_sz = 1024 * 1024;
+    (void)tailrtc_setsockopt(rtc->sock, SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
+    (void)tailrtc_setsockopt(rtc->sock, SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
+    return 0;
+}
+
+static tailrtc_t *create_session(const tailrtc_config_t *config, const tailrtc_transport_t *transport)
 {
 #if defined(_WIN32)
     if (ensure_wsa_init() != 0) {
@@ -262,57 +321,10 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
         return NULL;
     }
 
-    int dual_stack = 0;
-    rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
-    if (tailrtc_sock_is_valid(rtc->sock)) {
-        int v6only = 0;
-        if (tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) == 0) {
-            struct sockaddr_in6 bind6;
-            memset(&bind6, 0, sizeof(bind6));
-            bind6.sin6_family = AF_INET6;
-            bind6.sin6_addr = in6addr_any;
-            bind6.sin6_port = 0;
-            if (bind(rtc->sock, (struct sockaddr *)&bind6, sizeof(bind6)) == 0) {
-                socklen_t alen6 = sizeof(bind6);
-                if (getsockname(rtc->sock, (struct sockaddr *)&bind6, &alen6) == 0) {
-                    rtc->local_port = ntohs(bind6.sin6_port);
-                    dual_stack = 1;
-                }
-            }
-        }
-        if (!dual_stack) {
-            tailrtc_sock_close(rtc->sock);
-            rtc->sock = TAILRTC_INVALID_SOCK;
-        }
+    if (!transport && init_udp_socket(rtc) != 0) {
+        tailrtc_destroy(rtc);
+        return NULL;
     }
-    if (!dual_stack) {
-        rtc->sock = socket(AF_INET, SOCK_DGRAM, 0);
-        if (!tailrtc_sock_is_valid(rtc->sock)) {
-            tailrtc_destroy(rtc);
-            return NULL;
-        }
-        struct sockaddr_in bind4;
-        memset(&bind4, 0, sizeof(bind4));
-        bind4.sin_family = AF_INET;
-        bind4.sin_addr.s_addr = htonl(INADDR_ANY);
-        bind4.sin_port = 0;
-        if (bind(rtc->sock, (struct sockaddr *)&bind4, sizeof(bind4)) != 0) {
-            tailrtc_destroy(rtc);
-            return NULL;
-        }
-        socklen_t alen4 = sizeof(bind4);
-        if (getsockname(rtc->sock, (struct sockaddr *)&bind4, &alen4) != 0) {
-            tailrtc_destroy(rtc);
-            return NULL;
-        }
-        rtc->local_port = ntohs(bind4.sin_port);
-    }
-    rtc->is_dual_stack = dual_stack;
-    set_nonblocking(rtc->sock);
-    disable_udp_connreset(rtc->sock);
-    int buf_sz = 1024 * 1024;
-    (void)tailrtc_setsockopt(rtc->sock, SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
-    (void)tailrtc_setsockopt(rtc->sock, SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
 
 #if defined(_WIN32)
     rtc->wake_sock = socket(AF_INET, SOCK_DGRAM, 0);
@@ -368,7 +380,31 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
         }
     }
 
+    if (transport) {
+        rtc->external = calloc(1, sizeof(*rtc->external));
+        if (!rtc->external) {
+            tailrtc_destroy(rtc);
+            return NULL;
+        }
+        rtc->external->callbacks = *transport;
+        atomic_init(&rtc->external->state, 0);
+        tailrtc_mutex_init(&rtc->external->lock);
+    }
     return rtc;
+}
+
+tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
+{
+    return create_session(config, NULL);
+}
+
+tailrtc_t *tailrtc_create_external(const tailrtc_config_t *config, const tailrtc_transport_t *transport)
+{
+    if ((config && config->tailscale_only) || !transport || transport->version != TAILRTC_TRANSPORT_VERSION ||
+        transport->size != sizeof(*transport) || !transport->send || !transport->close) {
+        return NULL;
+    }
+    return create_session(config, transport);
 }
 
 void tailrtc_destroy(tailrtc_t *rtc)
@@ -441,6 +477,7 @@ void tailrtc_set_tailscale_only(tailrtc_t *rtc, int enabled)
     int v = enabled ? 1 : 0;
     rtc->config.tailscale_only = v;
     atomic_store_explicit(&rtc->tailscale_only, v, memory_order_release);
+    if (v && rtc->external) tailrtc_transport_closed(rtc);
 }
 
 void tailrtc_set_bitrate_limits(tailrtc_t *rtc, uint32_t min_bps, uint32_t max_bps)
@@ -465,7 +502,8 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
                          char *answer_buf,
                          size_t answer_cap)
 {
-    if (!rtc || !offer_sdp || !host_ips || host_ip_count == 0 || !answer_buf || answer_cap < 256) {
+    if (!rtc || !offer_sdp || (rtc->external ? (host_ips || host_ip_count) : (!host_ips || !host_ip_count)) ||
+        !answer_buf || answer_cap < 256) {
         return -1;
     }
     if (rtc->has_offer) {
@@ -492,7 +530,7 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
 
     int tailscale_only = atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire);
     rtc->remote_candidate_count = 0;
-    for (size_t i = 0; i < rtc->offer.candidate_count && rtc->remote_candidate_count < TAILRTC_MAX_CANDIDATES; i++) {
+    for (size_t i = 0; !rtc->external && i < rtc->offer.candidate_count && rtc->remote_candidate_count < TAILRTC_MAX_CANDIDATES; i++) {
         struct sockaddr_storage raw;
         memset(&raw, 0, sizeof(raw));
         struct in_addr a4;
@@ -625,7 +663,7 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
                               char *answer_buf,
                               size_t answer_cap)
 {
-    if (!rtc || !offer_sdp || !host_ips || host_ip_count == 0 || !answer_buf || answer_cap < 256) {
+    if (!rtc || rtc->external || !offer_sdp || !host_ips || host_ip_count == 0 || !answer_buf || answer_cap < 256) {
         return -1;
     }
     if (!rtc->has_offer || atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {

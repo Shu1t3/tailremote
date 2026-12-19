@@ -1,0 +1,7 @@
+FROM scratch
+ARG TARGETARCH
+COPY --chmod=0555 server-${TARGETARCH} /server
+COPY --chown=10001:10001 data/ /data/
+USER 10001:10001
+ENV TAILREMOTE_DATA_DIR=/data
+ENTRYPOINT ["/server"]

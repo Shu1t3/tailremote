@@ -312,7 +312,7 @@ extension TailRTCSession {
 
     func pushAudioPCM(_ interleavedInt16: UnsafeBufferPointer<Int16>, hostTime _: UInt64) {
         audioLock.withLock {
-            guard let activeRTC = audioRTC, let encoder = opusEncoder else { return }
+            guard let encoder = opusEncoder else { return }
             let nowNs = DispatchTime.now().uptimeNanoseconds
             if lastAudioHostTimeNs != 0 && nowNs > lastAudioHostTimeNs {
                 let gapNs = nowNs - lastAudioHostTimeNs
@@ -325,7 +325,17 @@ extension TailRTCSession {
                 let ts = audioRtpTimestamp
                 audioRtpTimestamp &+= UInt32(AudioToolboxOpusEncoder.frameCountPerPacket)
                 lastAudioHostTimeNs = nowNs
-                _ = tailrtc_send_audio_packet(activeRTC, opusPtr, opusLen, ts)
+                #if ADDRESS_BOOK
+                if let sink = externalStream {
+                    if sink.active {
+                        _ = sink.audio(Data(bytes: opusPtr, count: opusLen), timestamp: ts)
+                    }
+                    return
+                }
+                #endif
+                if let activeRTC = audioRTC {
+                    _ = tailrtc_send_audio_packet(activeRTC, opusPtr, opusLen, ts)
+                }
             }
         }
     }

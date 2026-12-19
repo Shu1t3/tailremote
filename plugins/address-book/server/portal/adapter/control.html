@@ -1,0 +1,28 @@
+<section id="bookGate" lang="ru">
+  <article>
+    <a href="/">← Адресная книга</a>
+    <h1 id="bookTitle">Подключение по ID</h1>
+    <form id="bookLookup" autocomplete="off">
+      <label>ID компьютера<input id="publicId" required inputmode="numeric" pattern="[0-9 ]{12,16}" maxlength="16" placeholder="0000 0000 0000"></label>
+      <label>Маршрут<select id="policy"><option value="auto">Авто</option><option value="relay">Только ретранслятор</option></select></label>
+      <label><input id="probe" type="checkbox"> Пробный вход без показа экрана</label>
+      <button id="lookup">Продолжить</button>
+    </form>
+    <strong id="bookState" role="status"></strong>
+    <form id="bookPIN" autocomplete="off" hidden>
+      <label>PIN компьютера<input id="pin" type="password" inputmode="numeric" required pattern="[0-9]{6}" maxlength="6" autocomplete="off"></label>
+      <button id="connect">Подключиться</button>
+    </form>
+    <div id="bookError" role="alert"></div>
+    <a id="bookAgain" href="/viewer/" hidden>Начать заново</a>
+  </article>
+</section>
+<nav id="bookControls" lang="ru" hidden>
+  <span id="bookRoute">Подключение…</span>
+  <select id="bookDisplay" aria-label="Экран"></select>
+  <select id="bookQuality" aria-label="Частота кадров">
+    <option value="15">15 к/с</option><option value="30">30 к/с</option><option value="60" selected>60 к/с</option>
+  </select>
+  <label><input id="bookAudio" type="checkbox" checked> Звук</label>
+  <button id="bookEnd">Завершить</button>
+</nav>

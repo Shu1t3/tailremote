@@ -657,3 +657,114 @@ private final class ActiveSession {
         }
     }
 }
+
+#if ADDRESS_BOOK
+import TailAddressBook
+
+extension IndependentStream: ExternalCaptureSink {}
+
+/// Per-grant capture. Never register the session with HTTP, clipboard or file transfer.
+@MainActor
+final class ServerCapture {
+    private var current: ActiveSession?
+    private var activity: NSObjectProtocol?
+    private var closed = false
+
+    func start(_ stream: IndependentStream, display: UInt32) async throws {
+        guard !closed, current == nil, stream.active, CGDisplayIsActive(display) != 0,
+              CGPreflightScreenCaptureAccess() else { throw MediaError("Capture unavailable.") }
+        let transport = TailRTCSession(externalStream: stream)
+        let session = ActiveSession(transport: transport, capture: MediaCapture(transport: transport),
+                                    displayID: display, viewer: nil, direct: false)
+        current = session
+        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
+                                                        reason: "Active TailRemote remote desktop session")
+        session.didFinish = { stream.fail() }
+        session.didCaptureStop = { stream.fail() }
+        session.wireCallbacks()
+        // The independent viewer only sends binary input. PLI requests a fresh
+        // picture without the legacy text-based "video-ready" acknowledgement.
+        session.capture.viewerHasPicture()
+        let limits = TailRTCSession.resolveH264ProfileAndLimits(stream.profileID).1
+        session.startPreparing(displayID: display, fps: 30, limits: limits, showCursor: true)
+        do {
+            try await session.waitUntilPrepared()
+            try check(session)
+            if stream.hasAudio { transport.enableAudioPipeline() }
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    private func check(_ session: ActiveSession) throws {
+        guard current === session, session.transport.externalStream?.active == true else {
+            throw MediaError("Session closed.")
+        }
+    }
+
+    func input(_ data: Data) {
+        guard let session = current, session.transport.externalStream?.active == true,
+              BinaryInputFrame.decode(data) != nil else { return }
+        session.transport.onDataChannelMessage?(data)
+    }
+
+    func keyframe() {
+        guard let session = current, session.transport.externalStream?.active == true else { return }
+        session.capture.requestKeyframe()
+    }
+
+    func quality(fps: Int, kbps: Int) async throws {
+        guard let session = current, (1...120).contains(fps), (1...100000).contains(kbps) else {
+            throw MediaError("Invalid quality.")
+        }
+        try await session.serializedSwitch {
+            try await session.waitUntilPrepared()
+            try self.check(session)
+            let cap = (kbps + 999) / 1000
+            guard session.transport.updateStream(maxBitrateMbps: cap, updateBitrate: true, fps: fps) else {
+                throw MediaError("Quality unavailable.")
+            }
+            session.transport.enqueueTargetBitrate(kbps * 1000)
+            try await session.capture.update(fps: fps)
+            try self.check(session)
+        }
+    }
+
+    func audio(_ enabled: Bool) async throws {
+        guard let session = current, session.transport.externalStream?.hasAudio == true else {
+            throw MediaError("Audio unavailable.")
+        }
+        try await session.waitUntilPrepared()
+        try check(session)
+        if enabled {
+            session.transport.enableAudioPipeline()
+            _ = try await session.transport.systemAudioCaptureTask?.value
+            try check(session)
+        } else {
+            session.transport.disableAudioPipeline()
+        }
+    }
+
+    func display(_ id: UInt32) async throws {
+        guard let session = current else { throw MediaError("Session closed.") }
+        try await session.serializedSwitch {
+            try await session.waitUntilPrepared()
+            try self.check(session)
+            guard CGDisplayIsActive(id) != 0 else { throw MediaError("Display unavailable.") }
+            try await session.capture.switchDisplay(to: id)
+            try self.check(session)
+            session.setDisplay(id)
+            session.capture.requestKeyframe()
+        }
+    }
+
+    func close() {
+        closed = true
+        current?.shutdown()
+        current = nil
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+    }
+}
+#endif

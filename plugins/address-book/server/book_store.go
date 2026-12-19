@@ -38,9 +38,10 @@ type folderInput struct {
 }
 type entryDetails struct {
 	DeviceID string   `json:"deviceId,omitempty"`
-	Scheme   string   `json:"scheme"`
-	Host     string   `json:"host"`
-	Port     int      `json:"port"`
+	PublicID string   `json:"publicId,omitempty"`
+	Scheme   string   `json:"scheme,omitempty"`
+	Host     string   `json:"host,omitempty"`
+	Port     int      `json:"port,omitempty"`
 	Tags     []string `json:"tags"`
 	Note     string   `json:"note"`
 }
@@ -91,7 +92,7 @@ type delta struct {
 
 const pageSize = 250
 
-func readBook(ctx context.Context, tx *sql.Tx, after int64) (any, error) {
+func readBook(ctx context.Context, tx *sql.Tx, after int64, v2 bool) (any, error) {
 	var first, last int64
 	if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT min(seq) FROM book_changes),0),coalesce((SELECT max(seq) FROM book_changes),0)").Scan(&first, &last); err != nil {
 		return nil, err
@@ -152,6 +153,14 @@ func readBook(ctx context.Context, tx *sql.Tx, after int64) (any, error) {
 		case folder:
 			out.Folders = append(out.Folders, v)
 		case entry:
+			// Advance the cursor even for hidden entries. A former v1 endpoint
+			// must disappear from every client that previously cached it.
+			if !v2 && v.PublicID != "" {
+				if after >= 0 {
+					out.DeletedEntries = append(out.DeletedEntries, i.ID)
+				}
+				continue
+			}
 			out.Entries = append(out.Entries, v)
 		}
 	}
@@ -186,6 +195,15 @@ func validateParent(ctx context.Context, tx *sql.Tx, parent, id string) error {
 
 func deleteItem(ctx context.Context, tx *sql.Tx, id string, move bool, target string) error {
 	if move {
+		// A v1 moveTo must not silently reparent an invisible v2 target.
+		var hidden bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM book_items
+ WHERE parent=? AND kind='entries' AND json_type(details,'$.publicId') IS NOT NULL)`, id).Scan(&hidden); err != nil {
+			return err
+		}
+		if hidden {
+			return problem(409, "folder_not_empty")
+		}
 		if err := validateParent(ctx, tx, target, id); err != nil {
 			return err
 		}

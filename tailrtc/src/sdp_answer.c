@@ -174,12 +174,12 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
                                 size_t out_cap)
 {
     if (!params || !params->offer || !out_buf || out_cap < 256 ||
-        params->host_ip_count == 0 || !params->host_ips[0]) {
+        (params->host_ip_count && (!params->host_ips || !params->host_ips[0]))) {
         return -1;
     }
 
     const tailrtc_sdp_offer_t *offer = params->offer;
-    const char *primary_ip = params->host_ips[0];
+    const char *primary_ip = params->host_ip_count ? params->host_ips[0] : "0.0.0.0";
     struct in6_addr primary_v6;
     const char *primary_addr_type = (inet_pton(AF_INET6, primary_ip, &primary_v6) == 1) ? "IP6" : "IP4";
     const char *setup_str = params->local_is_dtls_server ? "passive" : "active";

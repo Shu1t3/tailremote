@@ -455,6 +455,21 @@ extension TailRTCSession {
         }
     }
 
+    #if ADDRESS_BOOK
+    // Replace each four-byte big-endian NAL length with an Annex B start code.
+    static func convertAVCCToAnnexB(_ bytes: UnsafeMutableRawBufferPointer) -> Bool {
+        var offset = 0
+        while offset < bytes.count {
+            guard bytes.count - offset >= 4 else { return false }
+            let length = Int(bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self).bigEndian)
+            guard length > 0, length <= bytes.count - offset - 4 else { return false }
+            bytes.storeBytes(of: UInt32(1).bigEndian, toByteOffset: offset, as: UInt32.self)
+            offset += 4 + length
+        }
+        return offset > 0
+    }
+    #endif
+
     fileprivate func handleEncodedSample(_ sample: CMSampleBuffer, rtpTs90k: UInt32, encodeDurationNs: UInt64) {
         guard let block = CMSampleBufferGetDataBuffer(sample),
               let format = CMSampleBufferGetFormatDescription(sample) else { return }
@@ -541,6 +556,38 @@ extension TailRTCSession {
 
         let nowNs = DispatchTime.now().uptimeNanoseconds
         let sentOK: Bool = packetizeLock.withLock {
+            #if ADDRESS_BOOK
+            if let sink = externalStream {
+                guard sink.active, !sampleIsHEVC else { return false }
+                var headerSize: Int32 = 0
+                guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    format, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                    parameterSetCountOut: nil, nalUnitHeaderLengthOut: &headerSize
+                ) == noErr, headerSize == 4 else { return false }
+                var unit = Data()
+                unit.reserveCapacity(totalLen + spsLen + ppsLen + 8)
+                if isKeyframe {
+                    guard let spsPtr, let ppsPtr, spsLen > 0, ppsLen > 0 else { return false }
+                    unit.append(contentsOf: [0, 0, 0, 1])
+                    unit.append(spsPtr, count: spsLen)
+                    unit.append(contentsOf: [0, 0, 0, 1])
+                    unit.append(ppsPtr, count: ppsLen)
+                }
+                let offset = unit.count
+                unit.count += totalLen
+                let converted = unit.withUnsafeMutableBytes { raw -> Bool in
+                    let dst = UnsafeMutableRawBufferPointer(rebasing: raw[offset...])
+                    guard CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: totalLen,
+                                                     destination: dst.baseAddress!) == noErr else { return false }
+                    return Self.convertAVCCToAnnexB(dst)
+                }
+                guard converted, sink.video(unit, timestamp: rtpTs90k, keyframe: isKeyframe) else {
+                    armKeyFrame()
+                    return false
+                }
+                return true
+            }
+            #endif
             guard let activeRTC = self.packetizeRTC else { return false }
             var frame = tailrtc_video_frame_t()
             frame.codec = sampleIsHEVC ? TAILRTC_CODEC_H265 : TAILRTC_CODEC_H264

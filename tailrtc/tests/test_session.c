@@ -231,6 +231,59 @@ static void establish_peer_ice_dtls(tailrtc_t *rtc,
     CHECK(atomic_load(&cb_state->connected_count) == 1);
 }
 
+static int external_send(void *ctx, const uint8_t *data, size_t len)
+{
+    (void)ctx;
+    (void)data;
+    /* No DTLS peer, so even an incoming STUN-shaped packet must not
+     * elicit a response on this path. */
+    CHECK(0);
+    return (int)len;
+}
+
+static void external_close(void *ctx)
+{
+    (*(int *)ctx)++;
+}
+
+static void check_external_transport(const char *offer)
+{
+    int closed = 0;
+    tailrtc_transport_t t = {TAILRTC_TRANSPORT_VERSION, sizeof(t), &closed,
+                             external_send, external_close};
+    tailrtc_config_t vpn = {0};
+    vpn.tailscale_only = 1;
+    CHECK(tailrtc_create_external(&vpn, &t) == NULL);
+    ++t.version;
+    CHECK(tailrtc_create_external(NULL, &t) == NULL);
+    --t.version;
+    --t.size;
+    CHECK(tailrtc_create_external(NULL, &t) == NULL);
+    ++t.size;
+    tailrtc_t *rtc = tailrtc_create_external(NULL, &t);
+    CHECK(rtc && !tailrtc_sock_is_valid(rtc->sock));
+    CHECK(tailrtc_transport_ready(rtc) < 0);
+    char answer[4096];
+    CHECK(tailrtc_handle_offer(rtc, offer, NULL, 0, answer, sizeof(answer)) == 0);
+    CHECK(!strstr(answer, "a=candidate:"));
+    CHECK(strstr(answer, "a=fingerprint:sha-256 "));
+    CHECK(rtc->remote_candidate_count == 0);
+    uint8_t packet[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
+    CHECK(tailrtc_transport_receive(rtc, packet, sizeof(packet)) < 0);
+    CHECK(tailrtc_transport_ready(rtc) == 0);
+    CHECK(tailrtc_transport_ready(rtc) < 0);
+    CHECK(tailrtc_transport_receive(rtc, packet, 2049) < 0);
+    CHECK(tailrtc_transport_receive(rtc, packet, sizeof(packet)) == (int)sizeof(packet));
+    for (int i = 0; i < 100 && !atomic_load(&rtc->ice_connected); i++) test_usleep(1000);
+    CHECK(atomic_load(&rtc->ice_connected));
+    tailrtc_transport_closed(rtc);
+    tailrtc_transport_closed(rtc);
+    CHECK(tailrtc_transport_receive(rtc, packet, sizeof(packet)) < 0);
+    CHECK(tailrtc_transport_ready(rtc) < 0);
+    tailrtc_destroy(rtc);
+    CHECK(closed == 1);
+}
+
 static void run_session_scenario(int destroy_inside_callback)
 {
     session_cb_state_t cb_state;
@@ -295,6 +348,8 @@ static void run_session_scenario(int destroy_inside_callback)
         (unsigned)peer_port, peer_ufrag, peer_pwd, tailrtc_dtls_fingerprint(peer_dtls));
     CHECK(olen > 0 && (size_t)olen < sizeof(offer_sdp));
 
+    check_external_transport(offer_sdp);
+    CHECK(tailrtc_transport_ready(rtc) < 0);
     const char *host_ips[] = {"127.0.0.1"};
     char answer_sdp[4096];
     CHECK(tailrtc_handle_offer(rtc, offer_sdp, host_ips, 1, answer_sdp, sizeof(answer_sdp)) == 0);

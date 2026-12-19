@@ -62,3 +62,26 @@ struct CredentialStore<Value: Codable> {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw DeviceError.keychain }
     }
 }
+
+// A legacy build must never find a v2 signing key in its v1 account.
+struct ServerBinding: Codable {
+    static let store = CredentialStore<ServerBinding>(service: "device", account: "server-v2")
+    let key: DeviceKey
+    var device: ServerDevice?
+    var approved = false
+}
+
+enum DeviceMode: String {
+    case standalone, legacy = "managed-v1", pending = "server-v2-pending", active = "server-v2-active", blocked
+
+    var requiresServerMode: Bool { self != .standalone && self != .legacy }
+
+    static func read(_ marker: URL) -> Self {
+        var info = stat()
+        guard lstat(marker.path, &info) == 0 else { return errno == ENOENT ? .standalone : .blocked }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_size < 64,
+              let text = try? String(contentsOf: marker, encoding: .utf8),
+              let mode = DeviceMode(rawValue: text), mode != .standalone else { return .blocked }
+        return mode
+    }
+}

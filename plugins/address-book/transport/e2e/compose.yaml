@@ -1,0 +1,37 @@
+# Overlay for the private Pebble test project. The two clients can see
+# HTTPS and TURN, but never the server's private HTTP listener.
+x-client: &client
+  init: true
+  cap_add: [NET_ADMIN]
+  environment:
+    SSL_CERT_FILE: /lab/ca.crt
+    TAILREMOTE_SERVER_SECRET: ${TAILREMOTE_SERVER_SECRET}
+  volumes:
+    - ${LAB_FILES}/bin:/lab:ro
+  working_dir: /lab
+  command: ["sleep", "infinity"]
+  extra_hosts:
+    book.lab.test: 10.77.72.13
+
+services:
+  coturn:
+    networks:
+      relay:
+        aliases: [turn.lab.test]
+  caddy:
+    networks:
+      relay:
+        ipv4_address: 10.77.72.13
+  host:
+    <<: *client
+    build: {context: ../../transport/lab/net, target: host}
+    networks:
+      relay:
+        ipv4_address: 10.77.72.10
+  browser:
+    <<: *client
+    build: {context: ../../transport/lab/net, target: browser}
+    shm_size: 512m
+    networks:
+      relay:
+        ipv4_address: 10.77.72.11

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Build outside the checkout. Never read a live .env or copy a database.
+set -euo pipefail
+cd "$(dirname "$0")"
+out=${1:-../../../../dist/book}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+pkg=$tmp/tailremote-independent
+mkdir -p "$pkg/runtime/turn" "$tmp/server/portal/viewer/i18n"
+cp ../../server/{*.go,go.mod,go.sum} "$tmp/server/"
+cp -R ../../server/portal/. "$tmp/server/portal/"
+cp ../../../../web/*.{html,css,js,png,svg,webmanifest} "$tmp/server/portal/viewer/"
+cp ../../../../web/i18n/*.json "$tmp/server/portal/viewer/i18n/"
+cp Caddyfile README.md .env.example ../../../../LICENSE "$pkg/"
+mkdir -p "$pkg/licenses/go"
+cp "$(go env GOROOT)/LICENSE" "$pkg/licenses/go/"
+install -m 600 .env.example "$pkg/.env"
+cp turn/*.sh "$pkg/runtime/turn/"
+sed 's|context: ../../../..$|context: ./runtime|; s|dockerfile: plugins/address-book/deploy/independent/runtime/Dockerfile|dockerfile: Dockerfile|' compose.yaml >"$pkg/compose.yaml"
+cat >"$pkg/runtime/Dockerfile" <<'DOCKER'
+FROM scratch AS build
+ARG TARGETARCH
+COPY bin/${TARGETARCH}/ /out/
+COPY turn/ /out/turn/
+COPY data/ /out/data/
+DOCKER
+sed -n '/^FROM scratch AS setup/,$p' runtime/Dockerfile >>"$pkg/runtime/Dockerfile"
+mkdir -m 700 "$pkg/runtime/data"
+touch "$pkg/runtime/data/.keep"
+printf '%s\n' '**' '!bin/*/*' '!turn/*.sh' '!data/.keep' >"$pkg/runtime/.dockerignore"
+for arch in arm64 amd64; do
+    dest=$pkg/runtime/bin/$arch
+    mkdir -p "$dest"
+    export GOOS=linux GOARCH=$arch CGO_ENABLED=0
+    for name in init export; do
+        (cd "$name" && go build -mod=readonly -trimpath -o "$dest/$name" .)
+    done
+    (cd "$tmp/server" && go build -mod=readonly -trimpath -o "$dest/server" .)
+    (cd ../../server && go build -mod=readonly -trimpath -o "$dest/check" ./cmd/check)
+    (cd ../../server && go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}} {{.Dir}}{{end}}{{end}}' . ./cmd/check) |
+        sort -u | while read -r module dir; do
+            [[ -d "$pkg/licenses/$module" ]] && continue
+            mkdir -p "$pkg/licenses/$module"
+            cp "$dir"/LICENSE* "$pkg/licenses/$module/"
+        done
+done
+cd "$tmp"
+file=tailremote-independent.tar.gz
+COPYFILE_DISABLE=1 tar -czf "$file" tailremote-independent
+mv "$file" "$out/"
+cd "$out"
+if command -v sha256sum >/dev/null; then sha256sum "$file" > "$file.sha256"
+else shasum -a 256 "$file" > "$file.sha256"; fi
+cat "$file.sha256"

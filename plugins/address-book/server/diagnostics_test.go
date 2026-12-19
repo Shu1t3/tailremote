@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -32,7 +34,7 @@ func TestDiagnostics(t *testing.T) {
 			t.Fatalf("diagnostics %+v %v", got, err)
 		}
 	}
-	r := report{API: "1.4.0", Schema: 4, Timestamp: now, Registered: 1, ActiveLeases: 1, LoginFailures: 1, InvalidPINs: 1}
+	r := report{API: "1.4.0", Schema: 5, Timestamp: now, Registered: 1, ActiveLeases: 1, LoginFailures: 1, InvalidPINs: 1}
 	check(now, r)
 	r.Timestamp += 90
 	r.Stale = 1
@@ -59,4 +61,19 @@ func TestControlPlaneTiming(t *testing.T) {
 		f.access(base+"renew", body, 200)
 	}
 	t.Logf("100 sequential renewals: %s", time.Since(start))
+}
+
+func TestRelayStatus(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "ready")
+	if relayStatus("", 1000) != "" || relayStatus(file, 1000) != "degraded" {
+		t.Fatal("missing status")
+	}
+	for value, want := range map[string]string{"910": "degraded", "missing": "degraded", "1001": "degraded", "999\n": "ready"} {
+		if err := os.WriteFile(file, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := relayStatus(file, 1000); got != want {
+			t.Fatal(value, got)
+		}
+	}
 }

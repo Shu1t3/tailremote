@@ -55,5 +55,6 @@ struct DeviceCheck {
         try await checkBook(origin: origin)
         let final = try submit(api.request(path + "/revoke", body: [:]))
         precondition(final.revoked)
+        try checkServer(origin: origin, exchange: exchange)
     }
 }

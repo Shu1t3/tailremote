@@ -158,7 +158,16 @@ func TestAccessApprovalLimit(t *testing.T) {
 func TestAccessMigration(t *testing.T) {
 	f, base := accessFixture(t)
 	// Recreate the stage 3 schema with a live device, PIN, session and bookmark.
-	if _, err := f.a.db.Exec("DROP TRIGGER invalidate_access; DROP TABLE access_requests; PRAGMA user_version=3"); err != nil {
+	devicesV3, _, _ := strings.Cut(deviceSchema, "CREATE TABLE device_nonces")
+	if _, err := f.a.db.Exec(`
+ DROP TRIGGER invalidate_access;
+ DROP TRIGGER invalidate_mode;
+ DROP TABLE access_requests;
+ DROP INDEX device_address;
+ ALTER TABLE devices RENAME TO devices_v5;` + devicesV3 + `
+ INSERT INTO devices SELECT ` + legacyColumns + ` FROM devices_v5;
+ DROP TABLE devices_v5;
+ PRAGMA user_version=3;`); err != nil {
 		t.Fatal(err)
 	}
 	if err := migrate(t.Context(), f.a.db, "001234", f.now.Unix()); err != nil {

@@ -80,7 +80,7 @@ func TestSwiftDevice(t *testing.T) {
 	if err = cmd.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if steps != 12 {
-		t.Fatalf("expected 12 requests, got %d", steps)
+	if steps != 17 {
+		t.Fatalf("expected 17 requests, got %d", steps)
 	}
 }

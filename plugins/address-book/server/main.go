@@ -80,8 +80,20 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("TAILREMOTE_ORIGIN must be an HTTPS origin without path")
 		}
 	}
+	proxy, err := proxyConfig(os.Getenv("TAILREMOTE_TRUSTED_PROXY"), origin, secret)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
+	}
+	var hub *signalHub
+	if proxy.IsValid() {
+		ice, err := loadSignalICE()
+		if err != nil {
+			return err
+		}
+		hub = newSignalHub(ice)
 	}
 	db, err := openDB(path, true)
 	if err != nil {
@@ -92,21 +104,35 @@ func run(ctx context.Context, args []string) error {
 		return fmt.Errorf("database initialization: %w", err)
 	}
 	return serve(ctx, db, &api{
-		db: db, origin: origin, secret: digest(secret), now: time.Now,
+		signals: hub, db: db, trustedProxy: proxy, origin: origin, secret: digest(secret), now: time.Now,
 		disableCache: os.Getenv("TAILREMOTE_DISABLE_BOOK_CACHE") == "1",
 	})
 }
 
 func serve(ctx context.Context, db *sql.DB, handler http.Handler) error {
-	srv := http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	addr := ":8080"
+	if os.Getenv("TAILREMOTE_LOOPBACK_ONLY") == "1" {
+		addr = "127.0.0.1:8080"
+	}
+	srv := http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe() }()
+	var sweep <-chan time.Time
+	a, _ := handler.(*api)
+	if a != nil && a.signals != nil {
+		timer := time.NewTicker(time.Second)
+		defer timer.Stop()
+		defer a.sweepSignals(true)
+		sweep = timer.C
+	}
 	tick := time.NewTicker(time.Hour)
 	defer tick.Stop()
 	for {
 		select {
 		case err := <-done:
 			return err
+		case <-sweep:
+			a.sweepSignals(false)
 		case now := <-tick.C:
 			if err := cleanup(ctx, db, now.Unix()); err != nil {
 				log.Print("database cleanup failed")

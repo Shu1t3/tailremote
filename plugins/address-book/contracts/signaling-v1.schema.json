@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Сигнализация TailRemote v1 для API v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "type", "requestId", "sessionId", "generation", "expiresAt", "payload"],
+  "properties": {
+    "version": {"const": 1},
+    "type": {"type": "string"},
+    "requestId": {"$ref": "#/$defs/id"},
+    "sessionId": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/id"}]},
+    "generation": {"$ref": "#/$defs/id"},
+    "expiresAt": {"$ref": "#/$defs/time"},
+    "payload": {"type": "object"}
+  },
+  "oneOf": [
+    {
+      "properties": {"sessionId": {"type": "null"}},
+      "oneOf": [
+        {"properties": {"type": {"const": "challenge"}, "payload": {"$ref": "#/$defs/challenge"}}},
+        {"properties": {"type": {"const": "proof"}, "payload": {"$ref": "#/$defs/proof"}}},
+        {"properties": {"type": {"const": "heartbeat"}, "payload": {"$ref": "#/$defs/heartbeat"}}},
+        {"properties": {"type": {"enum": ["authenticated", "probe", "probe_ok"]}, "payload": {"maxProperties": 0}}}
+      ]
+    },
+    {
+      "properties": {"sessionId": {"$ref": "#/$defs/id"}},
+      "oneOf": [
+        {"properties": {"type": {"const": "bind"}, "payload": {"$ref": "#/$defs/bind"}}},
+        {"properties": {"type": {"const": "ice"}, "payload": {"$ref": "#/$defs/ice"}}},
+        {"properties": {"type": {"enum": ["offer", "answer"]}, "payload": {"$ref": "#/$defs/sdp"}}},
+        {"properties": {"type": {"const": "candidate"}, "payload": {"$ref": "#/$defs/candidate"}}},
+        {"properties": {"type": {"const": "quality"}, "payload": {"$ref": "#/$defs/quality"}}},
+        {"properties": {"type": {"const": "audio"}, "payload": {"$ref": "#/$defs/audio"}}},
+        {"properties": {"type": {"const": "display"}, "payload": {"$ref": "#/$defs/display"}}},
+        {"properties": {"type": {"const": "status_result"}, "payload": {"$ref": "#/$defs/status"}}},
+        {"properties": {"type": {"const": "stats_result"}, "payload": {"$ref": "#/$defs/stats"}}},
+        {"properties": {
+          "type": {"enum": ["grant", "accepted", "renew", "renewed", "started", "status", "stats", "start", "end_candidates", "ack", "end"]},
+          "payload": {"maxProperties": 0}
+        }}
+      ]
+    },
+    {"properties": {"type": {"const": "error"}, "payload": {"$ref": "#/$defs/error"}}}
+  ],
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "token": {"type": "string", "pattern": "^[A-Za-z0-9_-]{32,128}$"},
+    "time": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "challenge": {
+      "required": ["nonce"], "additionalProperties": false,
+      "properties": {"nonce": {"$ref": "#/$defs/token"}}
+    },
+    "proof": {
+      "required": ["deviceId", "signature"], "additionalProperties": false,
+      "properties": {
+        "deviceId": {"$ref": "#/$defs/id"},
+        "signature": {"type": "string", "pattern": "^[A-Za-z0-9+/]{86}==$"}
+      }
+    },
+    "heartbeat": {
+      "required": ["control", "commands"], "additionalProperties": false,
+      "properties": {
+        "control": {"type": "boolean"},
+        "commands": {"type": "array", "uniqueItems": true, "items": {
+          "enum": ["status", "start", "offer", "answer", "candidate", "end_candidates", "quality", "audio", "display", "stats", "end"]
+        }}
+      }
+    },
+    "bind": {
+      "required": ["ticket"], "additionalProperties": false,
+      "properties": {"ticket": {"$ref": "#/$defs/token"}}
+    },
+    "ice": {
+      "required": ["policy", "servers"], "additionalProperties": false,
+      "properties": {
+        "policy": {"enum": ["auto", "relay"]},
+        "servers": {"type": "array", "maxItems": 8, "items": {
+          "type": "object", "additionalProperties": false, "required": ["url"],
+          "properties": {
+            "url": {"type": "string", "maxLength": 512, "pattern": "^(stun|turn|turns):[A-Za-z0-9.\\[\\]:-]+(\\?transport=(udp|tcp))?$"},
+            "username": {"type": "string", "minLength": 1, "maxLength": 256},
+            "credential": {"type": "string", "minLength": 1, "maxLength": 256},
+            "expiresAt": {"$ref": "#/$defs/time"}
+          },
+          "if": {"properties": {"url": {"pattern": "^turns?:"}}},
+          "then": {"required": ["username", "credential", "expiresAt"]},
+          "else": {"maxProperties": 1}
+        }}
+      },
+      "if": {"properties": {"policy": {"const": "relay"}}},
+      "then": {"properties": {"servers": {"minItems": 1, "items": {"properties": {"url": {"pattern": "^turns?:"}}}}}}
+    },
+    "sdp": {
+      "required": ["sdp"], "additionalProperties": false,
+      "properties": {"sdp": {"type": "string", "maxLength": 49152, "pattern": "^v=0\\r\\n"}}
+    },
+    "candidate": {
+      "required": ["candidate", "mid"], "additionalProperties": false,
+      "properties": {
+        "candidate": {"type": "string", "maxLength": 2048, "pattern": "^candidate:[^\\r\\n]+$"},
+        "mid": {"$ref": "#/$defs/id"}
+      }
+    },
+    "quality": {
+      "required": ["fps", "kbps"], "additionalProperties": false,
+      "properties": {"fps": {"type": "integer", "minimum": 1, "maximum": 120}, "kbps": {"type": "integer", "minimum": 1, "maximum": 100000}}
+    },
+    "audio": {
+      "required": ["enabled"], "additionalProperties": false,
+      "properties": {"enabled": {"type": "boolean"}}
+    },
+    "display": {
+      "required": ["displayId"], "additionalProperties": false,
+      "properties": {"displayId": {"$ref": "#/$defs/id"}}
+    },
+    "status": {
+      "required": ["displays", "audio"], "additionalProperties": false,
+      "properties": {
+        "displays": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+        "audio": {"type": "boolean"}
+      }
+    },
+    "stats": {
+      "required": ["fps", "kbps"], "additionalProperties": false,
+      "properties": {"fps": {"type": "number", "minimum": 0, "maximum": 120}, "kbps": {"type": "integer", "minimum": 0, "maximum": 100000}}
+    },
+    "error": {
+      "required": ["code"], "additionalProperties": false,
+      "properties": {"code": {"enum": [
+        "unsupported_version", "invalid_message", "unauthorized", "replayed", "expired",
+        "stale_generation", "session_mismatch", "device_revoked", "host_offline", "control_disabled",
+        "unsupported_command", "invalid_state", "rate_limited", "overloaded", "relay_unavailable"
+      ]}}
+    }
+  }
+}

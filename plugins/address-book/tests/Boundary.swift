@@ -44,6 +44,7 @@ struct Boundary {
     static func main() async throws {
         #if ADDRESS_BOOK
         check(CommandLine.arguments.last, "1")
+        try await ServerCaptureCheck.run()
         var opened: URL?
         ManagedAddress.openFromArguments(["app", "--open-managed", "https://host.example.ts.net:7443"]) { url, name in
             check(name, "host.example.ts.net")
@@ -83,7 +84,7 @@ struct Boundary {
             return try client.response()
         }
 
-        func restart() async throws {
+        func restart(statusOnly: Bool = false) async throws {
             await server?.stop()
             _ = await task?.result
             let instance = HostHTTPServer(webRoot: root.appendingPathComponent("Web"), port: 0,
@@ -113,7 +114,12 @@ struct Boundary {
             }))
             #endif
             server = instance
-            task = Task { try await instance.run() }
+            task = Task {
+                #if ADDRESS_BOOK
+                if statusOnly { return try await instance.runStatusOnly { "Test" } }
+                #endif
+                try await instance.run()
+            }
             try await instance.waitUntilListening()
             let bound = await instance.listeningPort
             port = bound!
@@ -191,6 +197,20 @@ struct Boundary {
         check(login.status, 403)
         #endif
 
+        #if ADDRESS_BOOK
+        try Data("server-v2-active".utf8).write(to: marker, options: .atomic)
+        try await restart(statusOnly: true)
+        let local = ["x-tailremote-local":server.localKey]
+        let reply = try request("/api/status", headers: local)
+        check(reply.status, 200)
+        check(try JSONDecoder().decode([String:String].self, from: reply.body), ["serverStatus":"Test"])
+        check(try request("/api/status", headers: remote).status, 403)
+        check(try request("/api/status").status, 403)
+        check(try request("/", headers: local).status, 403)
+        for path in ["/api/offer", "/api/managed/begin", "/api/files/upload", "/api/direct"] {
+            check(try request(path, method: "POST", headers: local).status, 403)
+        }
+        #endif
         try FileManager.default.removeItem(at: marker)
         try await restart()
         #if ADDRESS_BOOK

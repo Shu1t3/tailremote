@@ -78,8 +78,8 @@ struct DeviceAPI {
         ]) { old, _ in old })
     }
 
-    func request(_ suffix: String, body: [String: Any]) throws -> URLRequest {
-        let path = "/api/v1/devices" + suffix
+    func request(_ suffix: String, body: [String: Any], server: Bool = false) throws -> URLRequest {
+        let path = (server ? "/api/v2/devices" : "/api/v1/devices") + suffix
         guard let url = URL(string: origin + path), url.path == path else { throw DeviceError.invalidOrigin }
         let time = String(Int(Date().timeIntervalSince1970))
         let nonce = UUID().uuidString
@@ -97,7 +97,7 @@ struct DeviceAPI {
         return request
     }
 
-    func send(_ request: URLRequest) async throws -> RegisteredDevice {
+    private func perform(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await Self.session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw DeviceError.invalidResponse }
         if response.statusCode == 429 { throw DeviceError.rejected("rate_limited") }
@@ -106,10 +106,81 @@ struct DeviceAPI {
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
             throw DeviceError.rejected(failure?.code ?? "")
         }
+        return data
+    }
+
+    func send(_ request: URLRequest) async throws -> RegisteredDevice {
+        let data = try await perform(request)
         let device = try JSONDecoder().decode(RegisteredDevice.self, from: data)
         guard !device.id.isEmpty, device.id.utf8.count <= 128,
               device.id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) })
         else { throw DeviceError.invalidResponse }
         return device
+    }
+}
+
+struct ServerDevice: Codable {
+    let id, publicId, mode, name: String
+    let pinSet, revoked: Bool
+
+    var formattedID: String {
+        [publicId.prefix(4), publicId.dropFirst(4).prefix(4), publicId.suffix(4)].joined(separator: " ")
+    }
+
+    func validated(previous: ServerDevice?) throws -> ServerDevice {
+        guard mode == "server", LeaseClient.validID(id),
+              publicId.utf8.count == 12, publicId.utf8.allSatisfy({ (48...57).contains($0) }),
+              previous.map({ $0.id == id && $0.publicId == publicId }) ?? true
+        else { throw DeviceError.invalidResponse }
+        return self
+    }
+}
+
+extension DeviceAPI {
+    static func checkCapabilities(_ data: Data) throws {
+        struct Capabilities: Decodable {
+            struct Mode: Decodable {
+                let apiVersion, signalingVersion: Int
+                let connectById, registrationById: Bool
+                let platforms, commands: [String]
+            }
+            let serverMode: Mode
+        }
+        guard let mode = try? JSONDecoder().decode(Capabilities.self, from: data).serverMode,
+              mode.apiVersion == 2, mode.signalingVersion == 1, mode.registrationById,
+              mode.connectById, mode.platforms.contains("macos"),
+              Set(["status", "start", "offer", "answer", "end"]).isSubset(of: mode.commands)
+        else { throw DeviceError.rejected("unsupported_version") }
+    }
+
+    func verifyServer(secret: String) async throws {
+        let book = BookAPI(origin: origin)
+        let session = try await book.login(secret)
+        do {
+            guard let url = URL(string: origin + "/api/v1/capabilities") else { throw DeviceError.invalidOrigin }
+            var req = URLRequest(url: url)
+            req.setValue(session.cookie, forHTTPHeaderField: "Cookie")
+            req.setValue(origin, forHTTPHeaderField: "Origin")
+            let (data, response) = try await Self.session.data(for: req)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw DeviceError.invalidResponse }
+            try Self.checkCapabilities(data)
+        } catch {
+            try? await book.logout(session.cookie)
+            throw error
+        }
+        try await book.logout(session.cookie)
+    }
+
+    func serverEnrollment(name: String, secret: String) throws -> URLRequest {
+        try request("", body: [
+            "mode": "server", "signalingVersion": 1, "platform": "macos",
+            "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
+            "name": name, "secret": secret, "publicKey": key.publicKey.rawRepresentation.base64EncodedString()
+        ], server: true)
+    }
+
+    func sendServer(_ request: URLRequest, previous: ServerDevice? = nil) async throws -> ServerDevice {
+        let data = try await perform(request)
+        return try JSONDecoder().decode(ServerDevice.self, from: data).validated(previous: previous)
     }
 }
