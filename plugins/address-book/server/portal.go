@@ -162,11 +162,12 @@ func viewerModule(name string, data []byte) ([]byte, error) {
 			{"fetch(path, { method: 'DELETE', keepalive: pageExit })", "api(path, 'DELETE')"},
 			{"const tabChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tailremote.sessions') : null;", "const tabChannel = null;"},
 			{"channel.send(text);", "if (text !== 'video-ready' && text !== 'request-keyframe') return false; channel.send(text);"},
-			{"if (msg?.type === 'host-update-state'", "if (!['cursor-shape','cursor-embedded'].includes(msg?.type)) return; if (msg?.type === 'host-update-state'"},
-			{"if (session !== current) return;\n        if (typeof data", "if (session !== current || typeof data !== 'string' || !data.startsWith('{') || data.length > 1024) return;\n        if (typeof data"},
+			{"channel.onmessage = async ({ data }) => {", "channel.onmessage = async ({ data }) => {\n        if (!(data instanceof ArrayBuffer) || data.byteLength > 257) return;"},
+			{"if (!msg || current !== session) return;", "if (!msg || current !== session || !['cursor-shape','cursor-embedded'].includes(msg.type)) return;"},
 		},
 		"input-sender.js": {
-			{"channel.send(JSON.stringify(event));", "return false;"},
+			// Independent hosts accept only mouse, wheel and key opcodes 1–6.
+			{"const sender = (event) => {", "const sender = (event) => {\n    if (!['pointer','wheel','key'].includes(event.type)) return false;"},
 		},
 		"app.js": {
 			{"const path = '/display/' + encodeURIComponent(display.id);", "const path = '/viewer/';"},

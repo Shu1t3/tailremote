@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace tv {
 struct Rtc {
@@ -85,6 +86,8 @@ public:
     bool expired() const;
     void displayChanged();
     void sendMessage(const std::string& text);
+    void sendBinary(const uint8_t* data, size_t len);
+    void sendBinary(const std::vector<uint8_t>& data);
 
 private:
     friend struct SessionBitrateTestAccess;

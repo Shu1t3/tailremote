@@ -10,11 +10,11 @@
 
 Ссылки на готовые установщики ниже ведут к основному проекту. Для серверного режима используйте пакеты форка с плагином.
 
-**Самый быстрый удалённый рабочий стол. Нативный хост размером 0,5 МБ для macOS, Windows и Omarchy. Подключение через Tailscale или локальную сеть.**
+**Самый быстрый удалённый рабочий стол. Нативный хост размером 0,5 МБ для macOS, Windows и Linux. Подключение через Tailscale или локальную сеть.**
 
-**[Приложения для iPad, Android и Steam · Присоединиться к TestFlight →](https://tailremote.com/apps)**
+**[Нативные приложения для iPad, Android, компьютеров и Steam Deck (через Steam) · Присоединиться к TestFlight →](https://tailremote.com/apps)**
 
-**[Сайт](https://tailremote.com)** &nbsp;·&nbsp; **[Документация](https://tailremote.com/docs)** &nbsp;·&nbsp; **[Первое место в тестах](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Тесты на Mac](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[SKILL.md](SKILL.md)** &nbsp;·&nbsp; **[Поддержать проект](https://buymeacoffee.com/lewisorton)**
+**[Сайт](https://tailremote.com)** &nbsp;·&nbsp; **[Документация](https://tailremote.com/docs)** &nbsp;·&nbsp; **[Первое место в тестах](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Тесты на Mac](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[Поддержать проект](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <b>Русский</b> · <a href="https://github.com/LewisOrton/tailremote/blob/main/README.md">English</a> ·
@@ -33,7 +33,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-dark.svg" width="900" alt="TailRemote — нативный хост для macOS, Windows и Omarchy (Arch Linux · Hyprland) размером менее 0,5 МБ. Передаёт видео HEVC с аппаратным кодированием до 120 кадров/с напрямую в браузер по WebRTC через Tailscale или локальную сеть." />
+  <img src="docs/assets/hero-dark.svg" width="900" alt="TailRemote — нативный хост для macOS, Windows и Linux (Wayland) размером менее 0,5 МБ. Передаёт видео HEVC с аппаратным кодированием до 120 кадров/с напрямую в браузер по WebRTC через Tailscale или локальную сеть." />
 </picture>
 
 </div>
@@ -42,7 +42,7 @@
 
 > Современные браузеры уже умеют аппаратно декодировать HEVC по WebRTC. Ваши устройства уже соединены зашифрованным туннелем WireGuard. Почему же для удалённого доступа по-прежнему нужны клиенты на Electron весом 100 МБ, облачные аккаунты и сторонние ретрансляторы?
 >
-> **Для подключения достаточно нативного хоста TailRemote размером 0,5 МБ.** Установите его на macOS, Windows или Omarchy (Arch Linux · Hyprland). Откройте ссылку или отсканируйте QR-код на компьютере, iPad или телефоне. Изображение с экрана передаётся напрямую с частотой до 120 кадров/с.
+> **Для подключения достаточно нативного хоста TailRemote размером 0,5 МБ.** Установите его на macOS, Windows или Linux (Wayland). Откройте ссылку или отсканируйте QR-код на компьютере, iPad или телефоне. Изображение с экрана передаётся напрямую с частотой до 120 кадров/с.
 
 <br />
 
@@ -74,12 +74,12 @@
 | :--- | :--- | :--- |
 | **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.54 МБ) · [Зеркало R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
 | **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.52 МБ) · [Переносная версия .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [Зеркало R2](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Omarchy** | Arch Linux · Hyprland (x86_64) | [Arch `.pkg.tar.zst`](https://github.com/LewisOrton/tailremote/releases/latest) (272 КБ) · `pacman -U tailremote-*.pkg.tar.zst` |
+| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` и Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) · [Совместимость](linux/README.md) |
 
 1. **Установите хост** на компьютер, которым хотите управлять.
    - В macOS перетащите **TailRemote.app** в `/Applications` и разрешите запись экрана (**Screen Recording**) и использование функций универсального доступа (**Accessibility**).
    - В Windows запустите установщик из одного файла. Подробности см. в [windows/README.md](windows/README.md).
-   - В Omarchy (Arch Linux · Hyprland) установите пакет `.pkg.tar.zst` командой `sudo pacman -U tailremote-*.pkg.tar.zst` и запустите пользовательскую службу с автозапуском командой `systemctl --user enable --now tailremote-host.service`.
+   - В Linux (Wayland) установите пакет `.pkg.tar.zst` или `.deb` и включите службу `tailremote-host.service`. Подробную таблицу совместимости см. в [linux/README.md](linux/README.md).
 2. **Включите HTTPS Certificates** в [консоли администратора Tailscale](https://login.tailscale.com/admin/dns). Для локальных сетей, Headscale, NetBird, ZeroTier или собственной конфигурации WireGuard переключите TailRemote в режим **LAN / VPN**.
 3. **Подключитесь** через любой браузер по адресу `https://<your-machine>.ts.net:7443` или отсканируйте QR-код в TailRemote. Отдельное приложение для просмотра не требуется. В режиме Tailscale устройству нужен доступ к сети tailnet. В режиме LAN / VPN подключайтесь напрямую.
 
@@ -89,18 +89,33 @@
 
 ## Сравнение с другими решениями
 
-| | **TailRemote** | TeamViewer / AnyDesk | RustDesk | Parsec | Moonlight + Sunshine |
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/compare-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/compare-light.svg" />
+  <img src="docs/assets/compare-dark.svg" width="800" alt="Сравнение TailRemote с TeamViewer, RustDesk, Parsec и Moonlight + Sunshine. Хост 0,5 МБ, любой браузер без приложения, без аккаунта и оплаты, HEVC до 120 кадров/с, виртуальный дисплей и подстройка разрешения, удалённая разблокировка, CLI и SKILL.md для агентов, Linux с Wayland и HDR10 в Windows." />
+</picture>
+</div>
+
+<details>
+<summary>Полная таблица сравнения</summary>
+
+| | **TailRemote** | TeamViewer | RustDesk | Parsec | Moonlight + Sunshine |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Просмотр в браузере без приложения** | **Да, в любом браузере** | Веб (аккаунт / облако) | Веб (Pro / предварительная версия) | Нет | Нет |
-| **Размер пакета хоста** | **0,54 МБ** macOS / **0,52 МБ** Windows / **272 КБ** Omarchy | ~100–200 МБ и более | ~20–40 МБ | ~25–70 МБ | ~40–100 МБ и более |
-| **Без облака поставщика и платных ограничений** | **Да** (AGPL-3.0, Tailscale / LAN) | Нет (оплата / всплывающие окна) | Собственный сервер или ретранслятор | Аккаунт / платный Warp | **Да** (LAN / VPN) |
-| **Аппаратное кодирование HEVC до 120 кадров/с** | **Да** | Нет (частота кадров для офисных задач) | Частично | **Да** | **Да** |
-| **Виртуальный дисплей и подстройка под экран** | **Да** (встроенная поддержка / установка VDD в 1 клик) | Ограниченно / платно | Ручная настройка | Платно (Warp) | Ручная настройка |
-| **Удалённая разблокировка (экран блокировки / UAC)** | **Да** (нативная вспомогательная служба) | **Да** | **Да** | Ограниченно | **Да** |
-| **CLI и `SKILL.md` для ИИ-агентов** | **Да** | Нет | Нет | Нет | Нет |
-| **Разовая помощь неопытным пользователям** | Нет (нужен Tailscale или LAN/VPN) | **Да** | **Да** | Нужен аккаунт | Нет (LAN / VPN) |
-| **Хост для Linux** | **Да** (Omarchy · Arch / Hyprland) | **Да** | **Да** | Только клиент | **Да** |
-| **HDR / 4:4:4 / поддержка геймпада** | Нет (рабочий стол в SDR 4:2:0) | Нет | Нет | **Да** (4:4:4 платно) | **Да** |
+| **Просмотр в браузере без приложения** | **Любой браузер** | Платно / аккаунт | Pro / предварительная версия | Chromium (хосты Windows) | Нет |
+| **Размер хоста** | **~0,5 МБ** (macOS / Windows / Linux) | 65–200 МБ | 26–89 МБ | 50–120 МБ после установки (загрузчик 3–5 МБ) | 10–43 МБ (Sunshine) |
+| **Без аккаунта и платных ограничений** | **Да** (AGPL-3.0, P2P) | Платно / всплывающие окна | **Да** (свой сервер) | Аккаунт / платный Warp | **Да** |
+| **Аппаратное кодирование HEVC до 120 кадров/с** | **Да** | Нет (до 60 кадров/с) | **Да** | **Да** | **Да** |
+| **Виртуальный дисплей и подстройка разрешения** | **Да** (macOS / Windows / Linux) | Платно / ограниченно | Только Windows | Windows (дополнительные функции платные) | Внешний драйвер VDD |
+| **Удалённая разблокировка (экран блокировки / UAC)** | **Да** | **Да** | **Да** | **Да** | **Да** |
+| **Поддержка ИИ-агентов** | **Да** (CLI и `SKILL.md`) | Нет | Нет | Нет | Нет |
+| **Хост для Linux** | **Да** (Wayland · [совместимость](linux/README.md)) | **Да** | **Да** | Только клиент | **Да** |
+| **Трансляция HDR10** | **Да** (Windows) | Нет | Нет | Нет | **Да** |
+| **Разовая помощь без VPN** | Нет | **Да** | **Да** | Нужен аккаунт | Нет |
+| **Цветовая субдискретизация 4:4:4** | Нет (4:2:0) | Нет | **Да** | Платно (Warp) | **Да** |
+| **Геймпад** | Нет | Нет | Нет | **Да** | **Да** |
+
+</details>
 
 <br />
 
@@ -110,28 +125,28 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arch-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/arch-light.svg" />
-  <img src="docs/assets/arch-dark.svg" width="900" alt="Прямое соединение браузера с хостом macOS, Windows или Omarchy по WebRTC DTLS/SRTP через Tailscale WireGuard или локальную сеть без облачных серверов и ретрансляторов" />
+  <img src="docs/assets/arch-dark.svg" width="900" alt="Прямое соединение браузера с хостом macOS, Windows или Linux по WebRTC DTLS/SRTP через Tailscale WireGuard или локальную сеть без облачных серверов и ретрансляторов" />
 </picture>
 <br /><br />
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stack-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/stack-light.svg" />
-  <img src="docs/assets/stack-dark.svg" width="900" alt="Нативные компоненты TailRemote без Electron и Qt. Захват через ScreenCaptureKit, DXGI и Hyprland, кодирование HEVC через VideoToolbox, NVENC/AMF/QSV и VA-API, передача через TailRTC." />
+  <img src="docs/assets/stack-dark.svg" width="900" alt="Нативные компоненты TailRemote без Electron и Qt. Захват через ScreenCaptureKit, DXGI и Wayland/PipeWire, кодирование HEVC через VideoToolbox, NVENC/AMF/QSV и VA-API, передача через TailRTC." />
 </picture>
 <br /><br />
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://tailremote.com/api/size-history.svg?theme=dark" />
   <source media="(prefers-color-scheme: light)" srcset="https://tailremote.com/api/size-history.svg?theme=light" />
-  <img src="https://tailremote.com/api/size-history.svg?theme=dark" width="900" alt="Размер подписанного .dmg для macOS, setup.exe для Windows и .pkg.tar.zst для Omarchy по версиям относительно порога в 500 КБ" />
+  <img src="https://tailremote.com/api/size-history.svg?theme=dark" width="900" alt="Размер подписанного .dmg для macOS, setup.exe для Windows и пакетов Linux по версиям относительно порога в 500 КБ" />
 </picture>
 </div>
 
 <br />
 
 - **Собственный движок WebRTC на C**. Компактный стек [`TailRTC`](tailrtc/README.md) на C11 заменяет многомегабайтную библиотеку Google `libwebrtc`. Он поддерживает аппаратное кодирование HEVC/H.264 (`VideoToolbox`, NVENC, AMF, QuickSync, VA-API), звук Opus (Apple `AudioToolbox` в macOS, встроенный `TailOpus` в Windows и Linux), контроль перегрузки сети и каналы данных. Подписанный `.dmg` для macOS занимает **0,54 МБ**.
-- **Нативные хосты** напрямую используют API операционной системы. В macOS это AppKit и `Network.framework`, в Windows — Win32/Direct2D и Winsock2 (установщик 0,52 МБ). В Omarchy (`Arch Linux · Hyprland`, пакет `.pkg.tar.zst` размером 272 КБ) интерфейс Wayland Hub написан на C11. За звук отвечает PipeWire, за ввод и буфер обмена — Wayland. Поддерживаются автоматическое пробуждение дисплея, запрет перехода в спящий режим и Wake-on-LAN. Хосты обходятся без WebView, FFmpeg и дополнительных DLL среды выполнения.
-- **Управление с компьютера и сенсорного экрана**. В macOS и Windows приложение открывается в окне без рамки, в Omarchy используется нативный интерфейс Wayland Hub. На телефонах и планшетах доступны плавный локальный курсор, плавающие элементы управления с перетаскиванием одним пальцем, клавиши-модификаторы для выбранной ОС (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`), режимы трансляции **`Maxxing`** и **`Data Saver`**, а также передача файлов перетаскиванием (**Downloads**, **Desktop**, **Clipboard**).
-- **Виртуальные дисплеи и удалённая разблокировка**. На Mac без монитора можно создать виртуальный дисплей HiDPI, в Windows — установить подписанный драйвер виртуального дисплея в один клик, а в Omarchy — использовать виртуальные дисплеи Hyprland (`--headless`). Дополнительная локальная фоновая служба позволяет удалённо разблокировать экран и подтверждать запросы UAC.
+- **Нативные хосты** напрямую используют API операционной системы. В macOS это AppKit и `Network.framework`, в Windows — Win32/Direct2D и Winsock2 (установщик 0,52 МБ). В Linux ([linux/README.md](linux/README.md)) интерфейс Wayland Hub написан на C11. За звук отвечает PipeWire, за захват экрана и ввод — Wayland и системный портал. Доступен буфер обмена. Поддерживаются автоматическое пробуждение дисплея, запрет перехода в спящий режим и Wake-on-LAN. Хосты обходятся без WebView, FFmpeg и дополнительных DLL среды выполнения.
+- **Управление с компьютера и сенсорного экрана**. В macOS и Windows приложение открывается в окне без рамки, в Linux используется нативный интерфейс Wayland Hub. На телефонах и планшетах доступны плавный локальный курсор, плавающие элементы управления с перетаскиванием одним пальцем, клавиши-модификаторы для выбранной ОС (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`), режимы трансляции **`Maxxing`** и **`Data Saver`**, а также передача файлов перетаскиванием (**Downloads**, **Desktop**, **Clipboard**).
+- **Виртуальные дисплеи и удалённая разблокировка**. На Mac без монитора можно создать виртуальный дисплей HiDPI, в Windows — установить подписанный драйвер виртуального дисплея в один клик, а в Linux — использовать виртуальные дисплеи в Hyprland, Sway, GNOME и KDE Plasma 6. Дополнительная локальная фоновая служба позволяет удалённо разблокировать экран и подтверждать запросы UAC.
 
 ### Сравнение производительности `TailRTC` и Google `libwebrtc`
 
@@ -202,14 +217,14 @@
 
 ## Командная строка и ИИ-агенты
 
-В macOS, Windows и Omarchy доступна утилита `tailremote` с текстовым выводом для пользователей и ИИ-агентов. Подробнее см. в [SKILL.md](SKILL.md).
+В macOS, Windows и Linux доступна утилита `tailremote` с текстовым выводом для пользователей и ИИ-агентов. Подробнее см. в [SKILL.md](SKILL.md).
 
 ```sh
-tailremote start                                           # Запустить хост в фоне и вывести URL (в Omarchy — tailremote up)
+tailremote start                                           # Запустить хост в фоне и вывести URL (в Linux — tailremote up)
 tailremote status                                          # Показать URL, дисплеи, разрешения, активные сеансы и узлы
 tailremote wake <peer|mac>                                 # Разбудить узел по LAN или через ретранслятор Tailnet (macOS / Windows)
 tailremote display add --width 1920 --height 1080 --hidpi  # Создать виртуальный дисплей HiDPI с масштабом 2× (macOS)
-tailremote stop                                            # Остановить хост (в Omarchy — systemctl --user stop tailremote-host.service)
+tailremote stop                                            # Остановить хост (в Linux — systemctl --user stop tailremote-host.service)
 ```
 
 <details>
@@ -225,8 +240,7 @@ open ~/Applications/TailRemote.app
 # Windows (CMake 3.24+ / Visual Studio 2022 Build Tools)
 .\windows\build.ps1 -Architecture x64
 
-# Omarchy / Arch Linux (CMake + Ninja + Wayland + PipeWire)
-./tailrtc/scripts/build_mbedtls_min.sh
+# Linux (CMake + Ninja + Wayland + PipeWire + OpenSSL)
 cmake -S linux -B linux/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build linux/build
 ```
@@ -238,8 +252,6 @@ cmake --build linux/build
 <br />
 
 ## Принципы разработки
-
-Следующий шаг — поддержка других графических окружений Linux помимо Omarchy и Hyprland.
 
 Авторы [исходного проекта TailRemote](https://github.com/LewisOrton/tailremote) публикуют код и самостоятельно определяют направление разработки. Чтобы сохранить независимость реализации, они не принимают внешние патчи, готовые реализации и запросы на слияние (PR закрываются автоматически). Помочь можно через [Issues](https://github.com/LewisOrton/tailremote/issues). Опишите ошибку и шаги для её воспроизведения, приложите тестовый пример или данные диагностики в реальных условиях, включая вывод `tailremote status`. Также можно предложить новые функции и идеи по дизайну.
 
@@ -268,7 +280,7 @@ cmake --build linux/build
 <div align="center">
 
 <sub>
-Лицензия <a href="LICENSE">AGPL-3.0</a> · <a href="SECURITY.md">Безопасность</a> · <a href="THIRD_PARTY_LICENSES.md">Лицензии сторонних компонентов</a><br />
+Лицензия <a href="LICENSE">AGPL-3.0</a> · <a href="SECURITY.md">Безопасность</a> · <a href="THIRD_PARTY_LICENSES.md">Лицензии сторонних компонентов</a> · Проект не связан с Tailscale Inc.<br />
 Автор — <a href="https://lewiso.com/about">Lewis Orton</a> · <a href="https://x.com/mumblinglewis">X (@mumblinglewis)</a> · <a href="https://buymeacoffee.com/lewisorton">Поддержать автора</a>
 </sub>
 
