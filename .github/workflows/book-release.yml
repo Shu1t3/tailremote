@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.ref_type == 'tag' && 'book-release' || github.ref }}
+  group: ${{ github.ref_type == 'tag' && 'book-release' || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -16,13 +16,20 @@ jobs:
     outputs:
       version: ${{ steps.tag.outputs.version }}
       sequence: ${{ steps.tag.outputs.sequence }}
+      public_key: ${{ steps.tag.outputs.public_key }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - id: tag
-        run: python3 plugins/address-book/release/version.py "${GITHUB_REF_NAME#build/}" >> "$GITHUB_OUTPUT"
+        env:
+          PUBLIC_KEY: ${{ vars.TR_PUBLIC_HEX }}
+        run: |
+          set -euo pipefail
+          [[ "$PUBLIC_KEY" =~ ^[0-9a-f]{64}$ ]]
+          echo "public_key=$PUBLIC_KEY" >> "$GITHUB_OUTPUT"
+          python3 plugins/address-book/release/version.py "${GITHUB_REF_NAME#build/}" >> "$GITHUB_OUTPUT"
   mac:
     needs: version
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
@@ -34,7 +41,7 @@ jobs:
         env:
           TR_VERSION: ${{ needs.version.outputs.version }}
           TR_SEQUENCE: ${{ needs.version.outputs.sequence }}
-          TR_PUBLIC_HEX: ${{ vars.TR_PUBLIC_HEX }}
+          TR_PUBLIC_HEX: ${{ needs.version.outputs.public_key }}
           SIGN_IDENTITY: "-"
         run: |
           set -euo pipefail
@@ -83,7 +90,7 @@ jobs:
         env:
           TR_VERSION: ${{ needs.version.outputs.version }}
           TR_SEQUENCE: ${{ needs.version.outputs.sequence }}
-          TR_PUBLIC_HEX: ${{ vars.TR_PUBLIC_HEX }}
+          TR_PUBLIC_HEX: ${{ needs.version.outputs.public_key }}
         run: |
           set -euo pipefail
           [[ "$TR_PUBLIC_HEX" =~ ^[0-9a-f]{64}$ ]]
@@ -160,7 +167,7 @@ jobs:
       - name: Sign and verify both manifests
         env:
           SEED: ${{ secrets.TR_SEED_BASE64 }}
-          PUB: ${{ vars.TR_PUBLIC_HEX }}
+          PUB: ${{ needs.version.outputs.public_key }}
           SEQ: ${{ needs.version.outputs.sequence }}
         run: |
           set -euo pipefail
