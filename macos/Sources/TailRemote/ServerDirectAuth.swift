@@ -6,20 +6,21 @@ extension HostHTTPServer {
     private static let authMaxFailures = 5
     private static let authMaxTrackedPeers = 256
 
-    // MARK: - Direct Network (LAN / VPN) Handler
+    // MARK: - LAN Handler
 
     func httpResponseDirect(to request: HTTPRequest) async -> HostResponse {
-        guard !managed else { return .error("Managed host requires Tailscale HTTPS.", status: 403) }
+        guard !managed else { return .error("LAN is unavailable on managed hosts.", status: 403) }
         guard directConfig.enabled, !directConfig.token.isEmpty else {
             return .error("Direct Network is disabled.", status: 403)
         }
         let headers = request.headers
-        guard headers["tailscale-funnel-request"] == nil,
+        guard DirectNetwork.allowsLANPeer(request.clientIP),
+              headers["tailscale-funnel-request"] == nil,
               let host = headers["host"], !host.isEmpty else {
             return .error("Direct connection required.", status: 403)
         }
 
-        // Direct Network listener is plain HTTP exposed directly on LAN/VPN; never trust
+        // Direct Network listener is plain HTTP exposed directly on LAN; never trust
         // client-supplied X-Forwarded-Proto or X-Forwarded-For headers.
         let origin = "http://" + host
         let peerIP = request.clientIP
@@ -105,7 +106,7 @@ extension HostHTTPServer {
             return .error("Authentication required.", status: 401, authRequired: true, extraHeaders: extra)
         }
         if request.path == "/api/peers" {
-            return .error("Tailnet access required.", status: 403)
+            return .error("Local access required.", status: 403)
         }
 
         let resp = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated)

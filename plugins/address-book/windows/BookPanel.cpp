@@ -7,7 +7,6 @@
 #include <cwchar>
 
 namespace panel_ui {
-namespace {
 bool openAdministration(HWND owner) {
     std::wstring path(32768, L'\0');
     DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
@@ -23,6 +22,7 @@ bool openAdministration(HWND owner) {
     return false;
 }
 
+namespace {
 struct Row {
     std::string id;
     std::wstring url;
@@ -44,7 +44,7 @@ std::wstring statusText(const std::string& code) {
 
 struct Book {
     HWND h{};
-    bool independent = !panel::isIsolated() && tv::host_detail::independentHost();
+    bool independent = !panel::isIsolated() && (tv::host_detail::independentHost() || tv::host_detail::managedHost());
     std::shared_ptr<Operation> hostStatus;
     void refreshHost() {
         if (!independent) {
@@ -95,14 +95,14 @@ struct Book {
         work = std::make_shared<Operation>();
         buttons();
         message(L"Обновление…");
-        std::thread([pending = work, path = dir, byID = independent, op, a = std::move(a), b = std::move(b), query, stars]() mutable {
+        std::thread([pending = work, path = dir, op, a = std::move(a), b = std::move(b), query, stars]() mutable {
             std::string result = "OK";
             const std::string action(op);
             if (action != "list" && action != "filter")
                 result = trbook::call(path, op, a, b);
             if (action == "login") SecureZeroMemory(b.data(), b.size());
             if (result == "OK" && action != "logout")
-                result = trbook::call(path, action == "filter" || action == "favorite" ? "filter" : (byID ? "list2" : "list"),
+                result = trbook::call(path, action == "filter" || action == "favorite" ? "filter" : "list2",
                                       query, stars ? "1" : "");
             pending->result = std::move(result);
             pending->ready = true;

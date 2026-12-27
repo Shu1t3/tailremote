@@ -177,6 +177,13 @@ func checkDeviceLink(ctx context.Context, tx *sql.Tx, item *bookItem, previous s
 			return problem(409, "device_link_locked")
 		}
 		d.DeviceID = old.DeviceID
+		if old.PublicID != "" {
+			// The registration owns both IDs. Only the card metadata is editable.
+			d.PublicID = old.PublicID
+			encoded, err := json.Marshal(d)
+			item.details = string(encoded)
+			return err
+		}
 	}
 	if d.DeviceID == "" {
 		return nil

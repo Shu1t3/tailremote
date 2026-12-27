@@ -1,0 +1,42 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+	servers {
+		protocols h1
+		timeouts {
+			read_header 10s
+			read_body 20s
+			idle 90s
+		}
+	}
+}
+
+http://127.0.0.1:2016 {
+	bind 127.0.0.1
+	respond /readyz 200
+}
+
+http://{$BOOK_DOMAIN}:8080 {
+	@npm {
+		remote_ip {$NPM_IP}
+		header X-Forwarded-Proto https
+		header X-Real-IP *
+	}
+	handle @npm {
+		request_body {
+			max_size 64KB
+		}
+		header {
+			-Server
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+		}
+		reverse_proxy server:8080 {
+			header_up X-Forwarded-For {http.request.header.X-Real-IP}
+			header_up X-Forwarded-Proto https
+			header_up -Forwarded
+		}
+	}
+	respond 403
+}

@@ -89,22 +89,8 @@ int main() {
     HostState state;
     state.test = false;
     state.localKey = settings::generateLocalKey();
-    state.net.authority = "win.ts.net:7443";
-    state.net.selfIps = {"100.64.0.10"};
-    TailnetPeer viewerPeer;
-    viewerPeer.id = "viewer-phone";
-    viewerPeer.name = "Phone";
-    viewerPeer.dns = "phone.ts.net";
-    viewerPeer.os = "iOS";
-    viewerPeer.online = true;
-    viewerPeer.ips = {"100.64.0.99"};
-    state.net.peers.push_back(viewerPeer);
-
     state.directCfg.enabled = true;
     state.directCfg.token = "A3K9M7";
-
-    std::atomic<bool> trustedProxy{true};
-    state.tailscaleProxyVerifier = [&](int, int) { return trustedProxy.load(); };
 
     http::Server mainSrv;
     CHECK(mainSrv.wsaOk());
@@ -117,10 +103,8 @@ int main() {
         return constantTimeEqual(r.get_header_value("X-TailRemote-Local"), state.localKey);
     };
 
-    ProgressiveDiscovery progDisc;
-    std::atomic<bool> quitting{false};
-    registerTailnetAuth(mainSrv, state);
-    registerPeersRoute(mainSrv, state, progDisc, quitting);
+    registerLocalAuth(mainSrv, state);
+    registerPeersRoute(mainSrv);
     mainSrv.Post("/api/settings", [&](const Req& r, Res& res) {
         if (!state.local(r)) return replyError(res, "Local settings required", 403);
         auto doc = MutJsonDoc::object();
@@ -133,7 +117,7 @@ int main() {
     const int directPort = directSrv.bind_to_any_port("127.0.0.1");
     CHECK(directPort > 0);
     registerDirectAuth(directSrv, state);
-    registerPeersRoute(directSrv, state, progDisc, quitting);
+    registerPeersRoute(directSrv);
 
     std::thread mainThread([&] { mainSrv.listen_after_bind(); });
     std::thread directThread([&] { directSrv.listen_after_bind(); });
@@ -150,12 +134,11 @@ int main() {
             break;
         }
 
-        // 2. Tailscale-authenticated remote request -> 200
-        auto rTailnet = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net:7443",
-                                   {{"X-Forwarded-For", "100.64.0.99"}});
-        auto tailnetJson = JsonDoc::parse(rTailnet.body);
-        if (rTailnet.status != 200 || !tailnetJson || !tailnetJson.root().isArray() || rTailnet.body != rLocal.body) {
-            std::fprintf(stderr, "FAIL: tailnet /api/peers status=%d body=%s\n", rTailnet.status, rTailnet.body.c_str());
+        // A forwarded peer is never a local administrator, even with the key.
+        auto proxy = rawRequest(mainPort, "GET", "/api/peers", state.localHost,
+                                {{"X-Forwarded-For", "100.64.0.99"}, {"X-TailRemote-Local", state.localKey}});
+        if (proxy.status != 403) {
+            std::fprintf(stderr, "FAIL: forwarded panel request accepted\n");
             rc = 1;
             break;
         }
@@ -187,10 +170,8 @@ int main() {
                                      {{"X-Forwarded-For", "100.64.0.200"}});
         auto rFunnel = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net:7443",
                                   {{"X-Forwarded-For", "100.64.0.99"}, {"Tailscale-Funnel-Request", "?1"}});
-        trustedProxy.store(false);
         auto rUntrustedProxy = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net:7443",
                                           {{"X-Forwarded-For", "100.64.0.99"}});
-        trustedProxy.store(true);
         if (rNoXff.status != 403 || rWrongHost.status != 403 || rUnknownIp.status != 403 ||
             rFunnel.status != 403 || rUntrustedProxy.status != 403) {
             std::fprintf(stderr, "FAIL: unauth checks %d %d %d %d %d\n",
@@ -213,12 +194,10 @@ int main() {
         }
     } while (false);
 
-    quitting.store(true);
     mainSrv.stop();
     directSrv.stop();
     mainThread.join();
     directThread.join();
-    if (progDisc.worker.joinable()) progDisc.worker.join();
 
     if (rc == 0) std::puts("test_peers_auth: PASS");
     return rc;

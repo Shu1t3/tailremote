@@ -2,7 +2,7 @@
 #include "HttpClient.h"
 #include "I18n.h"
 #include "SettingsStore.h"
-#include "Tailnet.h"
+#include "Preferences.h"
 #include <windows.h>
 #include "Json.h"
 #include <cstdint>

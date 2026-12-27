@@ -71,7 +71,6 @@ final class DirectSameDeviceTests: XCTestCase {
         let host = HostController()
         let token = "A3K9M7"
         host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
-        host.access = TSAccess(url: URL(string: "https://mac.ts.net:7443")!, addresses: ["100.64.0.10"], peers: [])
 
         // Direct requests from loopback/local forwarders or LAN IPs must not be treated as sameDevice.
         var directPeerIPs = ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1", "::ffff:127.0.0.2", "203.0.113.5"]
@@ -125,34 +124,6 @@ final class DirectSameDeviceTests: XCTestCase {
         ))
         XCTAssertEqual(localOffer.status, 409)
 
-        // Tailscale requests retain self-vs-remote classification.
-        let tsSelf = await host.handle(HostRequest(
-            method: "GET", path: "/api/status", body: Data(),
-            local: false, direct: false, directToken: nil,
-            clientIP: "100.64.0.10", hostHeader: "mac.ts.net:7443"
-        ))
-        XCTAssertEqual(try parseJSON(tsSelf.body)["sameDevice"] as? Bool, true)
-
-        let tsSelfOffer = await host.handle(HostRequest(
-            method: "POST", path: "/api/offer", body: Data("{}".utf8),
-            local: false, direct: false, directToken: nil,
-            clientIP: "100.64.0.10", hostHeader: "mac.ts.net:7443"
-        ))
-        XCTAssertEqual(tsSelfOffer.status, 409)
-
-        let tsRemote = await host.handle(HostRequest(
-            method: "GET", path: "/api/status", body: Data(),
-            local: false, direct: false, directToken: nil,
-            clientIP: "100.64.0.99", hostHeader: "mac.ts.net:7443"
-        ))
-        XCTAssertEqual(try parseJSON(tsRemote.body)["sameDevice"] as? Bool, false)
-
-        let tsRemoteOffer = await host.handle(HostRequest(
-            method: "POST", path: "/api/offer", body: Data("{}".utf8),
-            local: false, direct: false, directToken: nil,
-            clientIP: "100.64.0.99", hostHeader: "mac.ts.net:7443"
-        ))
-        XCTAssertEqual(tsRemoteOffer.status, 400)
     }
 
     func testTCPDirectServerAllowsLocalForwarderWhileEnforcingAuthAndLocalSelf() async throws {

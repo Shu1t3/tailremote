@@ -91,18 +91,6 @@ typedef struct {
     tr_layout_t layout;
     int64_t last_refresh_ms;
 
-    /* Async peer discovery (/api/device probing via shared tr_curl) */
-    pthread_t probe_thread;
-    pthread_mutex_t probe_mu;
-    bool probe_mu_init;
-    atomic_bool probe_stop;
-    bool probe_thread_active;
-    bool probe_done;
-    bool probe_has_result;
-    tr_panel_peer_t probe_result[TR_TS_MAX_PEERS];
-    size_t probe_result_count;
-    int64_t next_probe_ms;
-
     /* Async Wake-on-LAN worker */
     pthread_t wake_thread;
     pthread_mutex_t wake_mu;
@@ -163,8 +151,6 @@ typedef struct {
     } pending_ai_fix;
 } tr_wl_panel_t;
 
-void tr_panel_start_peer_probe_async(tr_wl_panel_t *p);
-void tr_panel_poll_peer_probe_result(tr_wl_panel_t *p);
 void tr_panel_start_refresh_async(tr_wl_panel_t *p);
 void tr_panel_invalidate_refresh(tr_wl_panel_t *p);
 void tr_panel_poll_refresh_result(tr_wl_panel_t *p);

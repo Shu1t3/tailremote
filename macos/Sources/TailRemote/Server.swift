@@ -88,27 +88,18 @@ actor HostHTTPServer {
     typealias Handler = @Sendable (HostRequest) async throws -> HostResponse
     typealias UploadCreator = @Sendable (String, String, String?, String?, Bool, String?) async throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
-    typealias TailscaleProxyVerifier = @Sendable (_ clientIP: String, _ clientPort: UInt16, _ serverPort: UInt16) -> Bool
+    static let localPort: UInt16 = 17581
 
     // Independent of the optional plugin. Missing plugin must not unlock managed hosts.
     let managed: Bool
-    private let commitManagedSession: (@Sendable (String) async -> Void)?
     #if ADDRESS_BOOK
-    private var access: ManagedAccess?
-    private var localStatus: (@Sendable () async -> String)?
+    private var localStatus: (@Sendable () async -> (String, Int))?
 
     // Keep the updater's local readiness check without exposing web routes.
-    func runStatusOnly(_ status: @escaping @Sendable () async -> String) async throws {
+    func runStatusOnly(_ status: @escaping @Sendable () async -> (String, Int)) async throws {
         localStatus = status
         try await run()
     }
-    #if DEBUG
-    func installTestAccess(_ value: ManagedAccess) { if managed { access = value } }
-    #endif
-
-    func invalidateAccess() async { await access?.revokeAll() }
-    func mediaConnected(_ id: String) async { await access?.connected(id) }
-    func mediaEnded(_ id: String) async { await access?.ended(id) }
     #endif
 
     private let listener: TailHTTPServer
@@ -126,12 +117,9 @@ actor HostHTTPServer {
     private let createUpload: UploadCreator
     private let downloadLookup: DownloadLookup
     private let appleTouchIconProvider: (@Sendable () -> Data?)?
-    private let tailscaleProxyVerifier: TailscaleProxyVerifier
     nonisolated let localKey: String
     private let localKeyURL: URL?
     private var persistedLocalKey = false
-    private var remoteOrigin: String?
-    private var remoteAvailable = false
 
     /// Thread-safe lazily-cached 180×180 PNG rendered once from `TailRemote.icns` in the app bundle.
     static let cachedAppleTouchIconPNG: Data? = {
@@ -172,27 +160,18 @@ actor HostHTTPServer {
 
     init(
         webRoot: URL,
-        port: UInt16 = TSAccess.localPort,
+        port: UInt16 = HostHTTPServer.localPort,
         handler: @escaping Handler,
         createUpload: @escaping UploadCreator,
         downloadLookup: @escaping DownloadLookup,
         appleTouchIconProvider: (@Sendable () -> Data?)? = nil,
         pacer: HTTPTransferPacer = .shared,
-        commitManagedSession: (@Sendable (String) async -> Void)? = nil,
         managementMarker: URL = SettingsStore.defaultURL.appendingPathExtension("managed"),
-        closeManagedSession: (@Sendable (String) async -> Void)? = nil,
-        tailscaleProxyVerifier: @escaping TailscaleProxyVerifier = {
-            TailscaleProxyPeer.isTrustedLoopbackProxy(clientIP: $0, clientPort: $1, serverPort: $2)
-        },
         localKey: String = LocalKeyStore.generateKey(),
         localKeyURL: URL? = nil
     ) {
         var info = stat()
-        self.commitManagedSession = commitManagedSession
         managed = lstat(managementMarker.path, &info) == 0 || errno != ENOENT
-        #if ADDRESS_BOOK
-        access = managed ? closeManagedSession.map { ManagedAccess(close: $0) } : nil
-        #endif
         self.pacer = pacer
         self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
         self.webRoot = webRoot
@@ -200,31 +179,13 @@ actor HostHTTPServer {
         self.createUpload = createUpload
         self.downloadLookup = downloadLookup
         self.appleTouchIconProvider = appleTouchIconProvider
-        self.tailscaleProxyVerifier = tailscaleProxyVerifier
         self.localKey = localKey
         self.localKeyURL = localKeyURL
     }
 
-    func setRemoteURL(_ url: URL?) async {
-        remoteAvailable = url != nil
-        #if ADDRESS_BOOK
-        let previousOrigin = remoteOrigin
-        #endif
-        remoteOrigin = url?.absoluteString
-        syncAdvertiser()
-        #if ADDRESS_BOOK
-        if previousOrigin != remoteOrigin { await access?.revokeAll() }
-        #endif
-    }
-
-    func markRemoteUnavailable() {
-        remoteAvailable = false
-        syncAdvertiser()
-    }
-
     private func syncAdvertiser() {
         directAdvertiser.sync(
-            remoteURL: remoteAvailable ? remoteOrigin : nil,
+            remoteURL: nil,
             directPort: directConfig.enabled ? directBoundPort : nil
         )
     }
@@ -237,13 +198,8 @@ actor HostHTTPServer {
     }
 
     func stop() async {
-        #if ADDRESS_BOOK
-        await access?.revokeAll()
-        #endif
         directGeneration &+= 1
         directConfig.enabled = false
-        remoteOrigin = nil
-        remoteAvailable = false
         await stopDirect()
         await listener.stop()
         if persistedLocalKey, let localKeyURL {
@@ -277,6 +233,7 @@ actor HostHTTPServer {
             return
         }
 
+        guard !managed else { throw PlatformError("LAN is unavailable on managed hosts.", status: 403) }
         let listenerAlive: Bool
         if let directListener {
             listenerAlive = await directListener.listeningPort != nil
@@ -347,11 +304,10 @@ actor HostHTTPServer {
         task?.cancel()
     }
 
-    // MARK: - Loopback & Tailscale Serve Handler
+    // MARK: - Local control listener
 
     private func httpResponse(to request: HTTPRequest) async -> HostResponse {
         let headers = request.headers
-        // Serve passes the original authority. Never accept a public Funnel request.
         guard headers["tailscale-funnel-request"] == nil,
               let host = headers["host"] else {
             return .error("Private connection required.", status: 403)
@@ -366,68 +322,13 @@ actor HostHTTPServer {
             guard local, request.method == "GET", request.path == "/api/status" else {
                 return .error("Local status only.", status: 403)
             }
-            return (try? .json(["serverStatus": await localStatus()])) ?? .error("Unavailable.", status: 503)
+            let (status, count) = await localStatus()
+            return (try? .json(["serverStatus": status, "connections": count])) ?? .error("Unavailable.", status: 503)
         }
         #endif
-        let origin = (local ? "http://" : "https://") + host
-        let isVerifiedRemote = !local
-            && origin == remoteOrigin
-            && headers["x-forwarded-for"] != nil
-            && boundPort.map { tailscaleProxyVerifier(request.clientIP, request.clientPort, $0) } == true
-        guard local || isVerifiedRemote else {
-            return .error("Unknown host.", status: 403)
-        }
-        if !local && !remoteAvailable {
-            if request.path.hasPrefix("/api/") && request.method != "GET",
-               !originMatches(headers["origin"], expected: origin) {
-                return .error("Open this action from TailRemote.", status: 403)
-            }
-            return .error(
-                TSAccess.AccessError.reconnecting.errorDescription ?? "Tailscale is reconnecting...",
-                status: 503,
-                extraHeaders: ["Retry-After": "5"]
-            )
-        }
-
-        if managed && !local {
-            #if ADDRESS_BOOK
-            guard let access else { return .error("Managed access unavailable.", status: 403) }
-            let cookie = headers["cookie"]
-            if request.method == "POST", request.path == "/api/managed/begin" || request.path == "/api/managed/poll" {
-                guard originMatches(headers["origin"], expected: origin) else {
-                    return .error("Invalid origin.", status: 403)
-                }
-                do {
-                    if request.path == "/api/managed/begin" {
-                        let challenge = try await access.begin(origin: origin)
-                        return try .json(["portal": challenge.portal.absoluteString], extraHeaders: [
-                            "set-cookie": challenge.cookie + "; Secure; HttpOnly; SameSite=Strict; Path=/"
-                        ])
-                    }
-                    let approved = try await access.poll(cookie: cookie)
-                    return try .json(["approved": approved])
-                } catch {
-                    return .error("Approval unavailable.", status: 403)
-                }
-            }
-            let current = request.method == "GET" && request.path == "/api/managed/current"
-            guard await access.authorize(cookie: cookie, method: request.method,
-                                         path: current ? "/api/status" : request.path, origin: origin) else {
-                if request.method == "GET", Self.staticResource(for: request.path)?.file == "index.html" {
-                    return HostResponse(status: 200, type: "text/html; charset=utf-8", body: ManagedViewer.loginPage,
-                                        extraHeaders: ["content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"])
-                }
-                return .error("Managed access required.", status: 403)
-            }
-            if current { return HostResponse(status: 204, headers: ["cache-control": "no-store"]) }
-            #else
-            return .error("Managed access unavailable.", status: 403)
-            #endif
-        }
-
-        let clientIP = headers["x-forwarded-for"]?.split(separator: ",").last?
-            .trimmingCharacters(in: .whitespaces)
-        return await response(to: request, local: local, direct: false, origin: origin, clientIP: clientIP, hostHeader: host)
+        guard local else { return .error("Local access required.", status: 403) }
+        return await response(to: request, local: true, direct: false, origin: "http://" + host,
+                              clientIP: nil, hostHeader: host)
     }
 
     func originMatches(_ actual: String?, expected: String) -> Bool {
@@ -596,45 +497,6 @@ actor HostHTTPServer {
                     hostHeader: hostHeader,
                     query: request.query
                 )
-                #if ADDRESS_BOOK
-                if managed && !local {
-                    let cookie = request.headers["cookie"]
-                    // Reading the request body may have outlived the grant.
-                    guard let access, remoteAvailable, origin == remoteOrigin,
-                          await access.authorize(cookie: cookie, method: input.method, path: input.path, origin: origin)
-                    else { return .error("Managed access expired.", status: 403) }
-                    if input.path == "/api/status" {
-                        let result = try await handler(input)
-                        return HostResponse(status: result.status, type: "application/json",
-                                            body: try ManagedViewer.status(result.body))
-                    }
-                    if input.path == "/api/offer" {
-                        guard ManagedViewer.allowedOffer(input.body),
-                              let grant = await access.reserve(cookie: cookie, origin: origin) else {
-                            return .error("Managed offer denied.", status: 403)
-                        }
-                        do {
-                            var offer = input
-                            offer.deferClientReplacement = true
-                            let answer = try await handler(offer)
-                            guard answer.status == 200 else {
-                                await access.expire(grant)
-                                return answer
-                            }
-                            guard let json = try? JSONSerialization.jsonObject(with: answer.body) as? [String: Any],
-                                  let id = json["sessionID"] as? String, await access.bind(id, to: grant) else {
-                                await access.expire(grant)
-                                return .error("Managed access expired.", status: 403)
-                            }
-                            await commitManagedSession?(id)
-                            return answer
-                        } catch {
-                            await access.expire(grant)
-                            throw error
-                        }
-                    }
-                }
-                #endif
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {
                 return .error("Request body too large.", status: 413)
@@ -651,12 +513,6 @@ actor HostHTTPServer {
         }
         let url = webRoot.appendingPathComponent(resource.file)
         if let body = try? await HTTPFileIO.run({ try Data(contentsOf: url) }) {
-            #if ADDRESS_BOOK
-            if managed && !local && resource.file == "index.html" {
-                guard let page = ManagedViewer.page(body) else { return .error("Viewer unavailable.", status: 503) }
-                return HostResponse(status: 200, type: resource.mime, body: page)
-            }
-            #endif
             if resource.file == "index.html", request.method == "GET", inlineStatus,
                let statusResp = try? await handler(HostRequest(
                    method: "GET",

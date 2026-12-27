@@ -4,7 +4,7 @@
 #include "HttpClient.h"
 #include "I18n.h"
 #include "SettingsStore.h"
-#include "Tailnet.h"
+#include "Preferences.h"
 #include "WakeOnLAN.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -79,16 +79,16 @@ HttpResult localApi(const wchar_t* method, const wchar_t* path, const std::strin
 
 void printHelp() {
     std::fputs(
-        "TailRemote - Remote desktop over Tailscale\n"
+        "TailRemote - Remote desktop via server or LAN\n"
         "\n"
         "Usage:\n"
         "  tailremote                         Open the TailRemote desktop window\n"
         "  tailremote start [--headless]      Launch host in background and wait until ready\n"
         "  tailremote stop                    Stop the running TailRemote host\n"
-        "  tailremote status                  Show host status, URL, displays, and online peers\n"
-        "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
+        "  tailremote status                  Show host status, LAN URL, displays, and sessions\n"
+        "  tailremote url                     Print this device's LAN URL\n"
         "  tailremote update                  Check for updates and install if available\n"
-        "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
+        "  tailremote direct on [--port N]    Enable Direct Network (LAN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
         "  tailremote display add [--width W] [--height H] [--hidpi]\n"
@@ -108,10 +108,16 @@ int runUrl() {
         return fail("TailRemote is not running. Run `tailremote start` first.");
     }
     if (auto info = status->root().str("serverStatus"); !info.empty()) return fail(info);
-    auto url = status->root().str("url");
+    std::string url;
+    auto direct = status->root()["direct"];
+    if (direct.boolean("enabled") && direct.str("error").empty()) {
+        direct["addresses"].forEachArray([&](JsonVal address) {
+            if (url.empty()) url = address.str("url");
+        });
+    }
     if (url.empty()) {
         auto reason = status->root().str("networkError");
-        return fail(reason.empty() ? "Tailscale HTTPS URL is not ready yet." : reason);
+        return fail(reason.empty() ? "Enable LAN to get a local URL." : reason);
     }
     std::fprintf(stdout, "%s\n", url.c_str());
     std::fflush(stdout);
@@ -376,23 +382,7 @@ int runWake(const std::vector<std::string>& args) {
                     "'. Run `tailremote status` while the peer is online first, or pass a MAC address (XX:XX:XX:XX:XX:XX).");
     }
 
-    std::vector<TailnetPeer> onlinePeers;
-    const auto localLans = wol::activeLanInterfaces();
-    bool hasLocalMatch = false;
-    for (const auto& iface : targetInterfaces) {
-        if (wol::matchesSubnet(localLans, iface.subnet, iface.ip)) {
-            hasLocalMatch = true;
-            break;
-        }
-    }
-    if (!hasLocalMatch) {
-        auto ts = readTailnet();
-        if (ts.ok()) {
-            onlinePeers = availableDesktops(ts.net.peers);
-        }
-    }
-
-    auto wr = wol::wakeInterfaces(targetInterfaces, broadcastOverride, onlinePeers, deviceName());
+    auto wr = wol::wakeInterfaces(targetInterfaces, broadcastOverride, deviceName());
     if (!wr.ok) {
         return fail(wr.error.empty() ? "Could not send Wake-on-LAN packet." : wr.error);
     }

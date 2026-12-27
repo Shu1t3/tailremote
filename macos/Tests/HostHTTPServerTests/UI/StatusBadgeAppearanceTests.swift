@@ -52,8 +52,6 @@ final class StatusBadgeAppearanceTests: XCTestCase {
         HubState(
             languageCode: "en",
             deviceName: "Test Mac",
-            remoteURL: nil,
-            networkError: nil,
             displayError: nil,
             screenRecording: true,
             accessibility: true,
@@ -68,7 +66,6 @@ final class StatusBadgeAppearanceTests: XCTestCase {
             copiedPeerID: nil,
             discovering: false,
             discoveryError: nil,
-            copied: false,
             directEnabled: true,
             directPort: 7444,
             directToken: "tok123",
@@ -76,7 +73,6 @@ final class StatusBadgeAppearanceTests: XCTestCase {
             selectedDirectAddress: "",
             directError: nil,
             directCopied: false,
-            shareTab: .direct,
             aiCopiedTarget: nil,
             updaterState: .idle,
             appVersion: "2.2.0"
@@ -91,7 +87,6 @@ final class StatusBadgeAppearanceTests: XCTestCase {
 
         let model = HubViewModel(
             host: HostController(),
-            onSyncTailnet: { $0() },
             onOpenPeer: { _ in },
             onPeersUpdated: { _ in },
             readRecent: { [:] }

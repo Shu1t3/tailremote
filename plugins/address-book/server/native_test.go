@@ -41,16 +41,20 @@ func TestNativeClient(t *testing.T) {
 	}
 }
 
-// This optional test runs the real Linux binary and admin CLI in an isolated
-// profile. Only Tailscale discovery and the media backend are simulated.
+// Exercise the real Linux host and admin CLI as an unprivileged user.
+// The isolated TLS server tests enrollment and WSS without a desktop capture.
 func TestLinuxHost(t *testing.T) {
 	on, off := os.Getenv("TRBOOK_LINUX_ON"), os.Getenv("TRBOOK_LINUX_OFF")
 	if on == "" || off == "" {
 		t.Skip("requires both Linux builds")
 	}
 	a := startTest(t, filepath.Join(t.TempDir(), "server.db"), "001234")
-	a.origin = ""
-	server := httptest.NewTLSServer(a)
+	a.legacyFixture = false
+	a.signals = newSignalHub(nil)
+	defer a.sweepSignals(true)
+	server := httptest.NewUnstartedServer(a)
+	a.origin = "https://" + server.Listener.Addr().String()
+	server.StartTLS()
 	defer server.Close()
 	cert := filepath.Join(t.TempDir(), "test.pem")
 	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {

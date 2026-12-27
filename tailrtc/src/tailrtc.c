@@ -292,7 +292,6 @@ static tailrtc_t *create_session(const tailrtc_config_t *config, const tailrtc_t
     tailrtc_mutex_init(&rtc->stats_lock);
     tailrtc_slab_init(&rtc->tx_slab);
 
-    atomic_init(&rtc->tailscale_only, rtc->config.tailscale_only ? 1 : 0);
     atomic_init(&rtc->srtp, NULL);
     atomic_init(&rtc->peer_max_dc_msg_size, 65536u);
     atomic_init(&rtc->audio_head, 0);
@@ -395,12 +394,13 @@ static tailrtc_t *create_session(const tailrtc_config_t *config, const tailrtc_t
 
 tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
 {
+    if (config && config->reserved_network_policy) return NULL;
     return create_session(config, NULL);
 }
 
 tailrtc_t *tailrtc_create_external(const tailrtc_config_t *config, const tailrtc_transport_t *transport)
 {
-    if ((config && config->tailscale_only) || !transport || transport->version != TAILRTC_TRANSPORT_VERSION ||
+    if ((config && config->reserved_network_policy) || !transport || transport->version != TAILRTC_TRANSPORT_VERSION ||
         transport->size != sizeof(*transport) || !transport->send || !transport->close) {
         return NULL;
     }
@@ -467,17 +467,6 @@ void tailrtc_set_prefer_h265_main10(tailrtc_t *rtc, int enabled)
         return;
     }
     rtc->prefer_h265_main10 = enabled ? 1 : 0;
-}
-
-void tailrtc_set_tailscale_only(tailrtc_t *rtc, int enabled)
-{
-    if (!rtc) {
-        return;
-    }
-    int v = enabled ? 1 : 0;
-    rtc->config.tailscale_only = v;
-    atomic_store_explicit(&rtc->tailscale_only, v, memory_order_release);
-    if (v && rtc->external) tailrtc_transport_closed(rtc);
 }
 
 void tailrtc_set_bitrate_limits(tailrtc_t *rtc, uint32_t min_bps, uint32_t max_bps)
@@ -556,7 +545,6 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
     rtc->local_is_dtls_server = (rtc->offer.remote_setup == TAILRTC_SETUP_PASSIVE) ? 0 : 1;
 #endif
 
-    int tailscale_only = atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire);
     rtc->remote_candidate_count = 0;
     for (size_t i = 0; !rtc->external && i < rtc->offer.candidate_count && rtc->remote_candidate_count < TAILRTC_MAX_CANDIDATES; i++) {
         struct sockaddr_storage raw;
@@ -574,9 +562,6 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
             sa6->sin6_port = htons(rtc->offer.candidates[i].port);
             sa6->sin6_addr = a6;
         } else {
-            continue;
-        }
-        if (tailscale_only && !tailrtc_is_tailscale_sockaddr(&raw)) {
             continue;
         }
         struct sockaddr_storage norm;

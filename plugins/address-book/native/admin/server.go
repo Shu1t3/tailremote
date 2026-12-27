@@ -3,10 +3,24 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 
 	book "github.com/Shu1t3/tailremote/plugins/address-book/native"
 )
+
+var invitationPattern = regexp.MustCompile(`^(https://[^/?#@[:space:]]+)/#enroll=(tr1_[A-Za-z0-9_-]{43})$`)
+
+func invitation(raw string) (string, string, error) {
+	m := invitationPattern.FindStringSubmatch(strings.TrimSpace(raw))
+	if m != nil {
+		if origin, err := book.Origin(m[1]); err == nil {
+			return origin, m[2], nil
+		}
+	}
+	return "", "", errors.New("вставьте одноразовую HTTPS-ссылку из портала")
+}
 
 func serverCommand(cmd, dir, server, name string, offline bool) error {
 	if cmd != "status" {
@@ -38,7 +52,7 @@ func serverCommand(cmd, dir, server, name string, offline bool) error {
 			return err
 		}
 		if rollback {
-			fmt.Println("Восстановлен прежний режим с обязательным PIN. Проверьте Tailscale перед запуском службы.")
+			fmt.Println("Восстановлен прежний режим с обязательным PIN. Для подключения перенесите регистрацию на сервер.")
 		} else {
 			fmt.Println("Перенос выполнен. Для проверки PIN и включения контроля выполните trbook-admin.exe -mode server enable.")
 		}
@@ -55,13 +69,21 @@ func serverCommand(cmd, dir, server, name string, offline bool) error {
 		fmt.Printf("ID %s · PIN %t · контроль %t\n", s.PublicID, s.PinSet, s.Active)
 		return nil
 	case "register":
-		if name == "" || server == "" {
-			return errors.New("укажите -name и -server")
+		if name == "" {
+			name, _ = os.Hostname()
 		}
-		password, err := secret("Пароль сервера: ")
+		raw, err := secret("Одноразовая ссылка из портала: ")
 		if err != nil {
 			return err
 		}
+		origin, password, err := invitation(raw)
+		if err != nil {
+			return err
+		}
+		if server != "" && server != origin {
+			return errors.New("адрес приглашения отличается от указанного сервера")
+		}
+		server = origin
 		info, err := book.RegisterServer(dir, server, name, password)
 		if err != nil {
 			return err
@@ -135,7 +157,7 @@ func assignServer(dir string, existing bool) error {
 
 func changePrompt(m book.Migration, rollback bool) string {
 	if rollback {
-		return "Возврат с " + m.To + " на " + m.From + ". Новый сервер остановлен, прежний сервер восстановлен, отзывы и изменения PIN сверены, Tailscale доступен?"
+		return "Возврат с " + m.To + " на " + m.From + ". Новый сервер остановлен, прежний сервер восстановлен, отзывы и изменения PIN сверены, прежняя конфигурация проверена?"
 	}
 	return "Перенос с " + m.From + " на " + m.To + ". Резервная копия проверена, прежний сервер остановлен и сессии завершены? После переноса потребуется проверить прежний PIN."
 }

@@ -1,0 +1,33 @@
+# Optional overlay. TLS for the portal terminates at the existing NPM.
+services:
+  caddy:
+    ports: !reset []
+    environment:
+      NPM_IP: ${NPM_IP:?Set NPM_IP}
+    volumes: !override
+      - ./Caddyfile.npm:/etc/caddy/Caddyfile:ro
+    networks: !override
+      backend:
+        ipv4_address: 10.77.72.2
+      npm:
+        aliases: [tailremote-gateway]
+  export:
+    environment:
+      NPM_TURN_CERT: ${NPM_TURN_CERT:?Set NPM_TURN_CERT}
+    volumes: !override
+      - tls:/tls
+      - type: bind
+        source: ${NPM_LE_DIR:?Set NPM_LE_DIR}/live/${NPM_TURN_CERT}
+        target: /npm/live/${NPM_TURN_CERT}
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NPM_LE_DIR}/archive/${NPM_TURN_CERT}
+        target: /npm/archive/${NPM_TURN_CERT}
+        read_only: true
+        bind: {create_host_path: false}
+
+networks:
+  npm:
+    external: true
+    name: ${NPM_NETWORK:?Set NPM_NETWORK}

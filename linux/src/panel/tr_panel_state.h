@@ -3,7 +3,7 @@
 #include "MiniQr.h"
 #include "tr_panel.h"
 #include "tr_settings.h"
-#include "tr_tailscale.h"
+#include "tr_lan.h"
 #include "wol/tr_wol.h"
 
 #ifndef TAILREMOTE_VERSION
@@ -11,7 +11,7 @@
 #endif
 
 typedef enum {
-    TR_TAB_TAILSCALE = 0,
+    TR_TAB_SERVER = 0,
     TR_TAB_DIRECT = 1,
 } tr_share_tab_t;
 
@@ -51,6 +51,7 @@ typedef struct {
     char url[300];
     char version[64];
     char network_error[192];
+    char server_status[256];
     bool host_running;
     uint16_t host_port;
     int active_sessions;
@@ -59,7 +60,7 @@ typedef struct {
     bool server_decorations;
     int shadow_pad;
 
-    /* Share tab & Direct Network (LAN / VPN) */
+    /* Share tab & Direct Network (LAN) */
     tr_share_tab_t share_tab;
     bool direct_enabled;
     uint16_t direct_port;
@@ -81,7 +82,7 @@ typedef struct {
     bool has_ai_cli;
     char ai_cli_name[32];
 
-    tr_panel_peer_t peers[TR_TS_MAX_PEERS];
+    tr_panel_peer_t peers[TR_MAX_PEERS];
     size_t peer_count;
     bool peers_scanning;
     char incoming_ips[16][64];

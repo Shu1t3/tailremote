@@ -9,7 +9,7 @@ namespace panel_ui {
 Snapshot model{};
 HWND mainWindow = nullptr;
 HWND hotButton = nullptr;
-ShareTab shareTab = ShareTab::Tailscale;
+ShareTab shareTab = ShareTab::Server;
 std::vector<Control> controls(FirstPeer);
 int hovered = 0, pressedControl = 0, focused = 0;
 int pressedPeerRelay = -1;
@@ -49,7 +49,7 @@ int width = 520, height = 434;
 std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
-    std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
+    std::vector<int> order{TabServer, TabDirect, WinMinBtn, WinCloseBtn, Copy, EnrollHost,
                            TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
 #ifdef TAILREMOTE_ADDRESS_BOOK
     order.push_back(BookButton);
@@ -131,7 +131,7 @@ static LRESULT onCreate(HWND w) {
     ensureD2D();
     colors();
     shareTab = loadShareTab();
-    currentCardH = (shareTab == ShareTab::Tailscale) ? 120.0f : 72.0f;
+    currentCardH = (shareTab == ShareTab::Server) ? 120.0f : 72.0f;
     targetCardH = currentCardH;
     toggleAnim = model.directEnabled ? 1.0f : 0.0f;
 
@@ -480,7 +480,7 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
     INITCOMMONCONTROLSEX cc{sizeof cc, ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&cc);
 #ifdef TAILREMOTE_ADDRESS_BOOK
-    if (!panel::isIsolated() && host_detail::independentHost()) {
+    if (!panel::isIsolated() && (host_detail::independentHost() || host_detail::managedHost())) {
         dpi = GetDpiForSystem();
         panel_ui::showBook();
         CoUninitialize();

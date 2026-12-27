@@ -286,8 +286,7 @@ final class PortEditorViewController: NSViewController {
         guard !isApplying else { return }
         let lang = AppLanguage.shared
         let trimmed = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let num = Int(trimmed), (1024...65535).contains(num),
-              num != Int(TSAccess.localPort), num != TSAccess.remotePort else {
+        guard let num = Int(trimmed), DirectNetworkConfig.isValidPort(num) else {
             setError(lang.t("direct.portInvalid"))
             return
         }
@@ -307,95 +306,6 @@ final class PortEditorViewController: NSViewController {
                 self.onDismiss()
             }
         }
-    }
-}
-
-// MARK: - Tailscale Share Card
-
-@MainActor
-final class TailscaleShareCard {
-    let view = NSView()
-    var onCopyLink: (() -> Void)? {
-        get { copyButton.onClick }
-        set { copyButton.onClick = newValue }
-    }
-    var onCopyErrorForAI: (() -> Void)? {
-        get { aiCopyButton.onClick }
-        set { aiCopyButton.onClick = newValue }
-    }
-
-    private let deviceNameLabel = HubTheme.makeLabel("", size: 15, weight: .semibold)
-    private let subtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
-    private let consoleButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("tailscale.openConsole"))
-    private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
-    private let copyButton = ModernButton(variant: .primary, compact: false)
-    private var qrBadge = QRCodeBadge()
-
-    init() {
-        let iconBadge = IconBadge(
-            size: 40,
-            cornerRadius: 11,
-            symbol: HostController.localDeviceType == "desktop" ? "desktopcomputer" : "laptopcomputer",
-            symbolSize: 18,
-            symbolWeight: .medium,
-            tone: .accent
-        )
-        view.translatesAutoresizingMaskIntoConstraints = false
-        deviceNameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let titleStack = HubTheme.makeStack([deviceNameLabel, subtitleLabel], orientation: .vertical, alignment: .leading, spacing: 2)
-        let headerRow = HubTheme.makeStack([iconBadge.view, titleStack], orientation: .horizontal, alignment: .centerY, spacing: 12)
-
-        consoleButton.onClick = {
-            if let url = URL(string: "https://login.tailscale.com/admin/dns") {
-                NSWorkspace.shared.open(url)
-            }
-        }
-        aiCopyButton.isHidden = true
-
-        let leftStack = HubTheme.makeStack([headerRow, consoleButton, aiCopyButton, copyButton], orientation: .vertical, alignment: .leading, spacing: 12)
-        let spacer = HubTheme.makeSpacer(minWidth: 8, priority: .init(1))
-        let mainRow = HubTheme.makeStack([leftStack, spacer, qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
-        view.addSubview(mainRow)
-        mainRow.pinEdges(to: view)
-    }
-
-    func update(state: HubState, lang: AppLanguage) {
-        let httpsRequired = state.networkError?.contains("login.tailscale.com/admin/dns") == true
-        let showAI = state.networkError.map { !AITroubleshoot.isSimpleTailscalePrerequisite($0) } ?? false
-
-        deviceNameLabel.stringValue = state.deviceName
-        if let error = state.networkError {
-            let tunRequired = error == TSAccess.AccessError.tunRequired.errorDescription
-            subtitleLabel.stringValue = httpsRequired
-                ? lang.t("tailscale.httpsRequired")
-                : (tunRequired ? lang.t("tailscale.tunRequired") : (showAI ? lang.t("ai.tailscaleFailed") : error))
-            subtitleLabel.textColor = .systemOrange
-        } else if state.remoteURL != nil {
-            subtitleLabel.stringValue = lang.t("share.scanOrCopy")
-            subtitleLabel.textColor = .secondaryLabelColor
-        } else {
-            subtitleLabel.stringValue = lang.t("share.connecting")
-            subtitleLabel.textColor = .secondaryLabelColor
-        }
-
-        consoleButton.isHidden = !httpsRequired
-        if httpsRequired {
-            consoleButton.configure(title: lang.t("tailscale.openConsole"), leadingSymbol: "arrow.up.right")
-        }
-
-        aiCopyButton.isHidden = !showAI
-        if showAI {
-            configureAICopyButton(aiCopyButton, copied: state.aiCopiedTarget == .tailscale, lang: lang)
-        }
-
-        let hasURL = state.remoteURL != nil
-        copyButton.isHidden = !hasURL
-        if hasURL {
-            configureShareCopyButton(copyButton, copied: state.copied, lang: lang)
-        }
-        qrBadge.update(url: state.remoteURL)
     }
 }
 

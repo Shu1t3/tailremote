@@ -1,6 +1,8 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include "remote_transport.h"
+TRBookRemoteFn tr_book_remote(void);
 
 #include "tailhttp/tailhttp.h"
 
@@ -12,4 +14,3 @@ void tr_book_host_start(struct tr_host *host);
 void tr_book_host_stop(struct tr_host *host);
 int tr_book_panel(int argc, char **argv);
 void tr_book_launch(const char *name, const char *url);
-bool tr_book_handled(struct tr_host *h, tailhttp_conn_t *conn, const tailhttp_req_t *req, const char *origin);

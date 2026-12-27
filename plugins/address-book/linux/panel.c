@@ -201,7 +201,7 @@ int tr_book_panel(int argc, char **argv) {
     gtk_container_add(GTK_CONTAINER(window),layout);
     GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
     gtk_box_pack_start(GTK_BOX(layout),top,false,false,0);
-    server = entry(top,"https://book.example.ts.net");
+    server = entry(top,"https://book.example.org");
     char *configured = tr_book_call("server",NULL,NULL,NULL,NULL);
     if (configured && *configured != '!') gtk_entry_set_text(GTK_ENTRY(server),configured);
     free(configured);

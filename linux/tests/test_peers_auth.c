@@ -1,5 +1,4 @@
 #include "host/tr_host_internal.h"
-#include "host/tr_tailscale_proxy_peer.h"
 #include "tr_json.h"
 #include "tr_settings.h"
 #include "wol/tr_wol.h"
@@ -13,16 +12,6 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
-
-static bool g_trusted_proxy = true;
-
-bool tr_tailscale_is_trusted_loopback_proxy(const char *peer_ip, uint16_t peer_port,
-                                            uint16_t server_port) {
-    (void)peer_ip;
-    (void)peer_port;
-    (void)server_port;
-    return g_trusted_proxy;
-}
 
 /* Minimal stubs for non-/api/peers host symbols referenced by tr_host_http.c */
 uint64_t tr_host_now_ms(void) { return 1000; }
@@ -61,8 +50,8 @@ void tr_host_handle_wake(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t 
     (void)h; (void)r; (void)d; (void)l;
     tailhttp_send_json(c, 200, "{}", 2, NULL);
 }
-void tr_host_handle_offer(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r, bool d, uint64_t g, char *reservation) {
-    (void)h; (void)r; (void)d; (void)g; (void)reservation;
+void tr_host_handle_offer(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r, bool d, uint64_t g) {
+    (void)h; (void)r; (void)d; (void)g;
     tailhttp_send_error(c, 400, "stub", NULL, false);
 }
 void tr_host_handle_control_state(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r, bool d) {
@@ -136,24 +125,6 @@ static http_reply_t send_http(uint16_t port, const char *raw_req) {
     return rep;
 }
 
-static void assert_peer_row_json(const char *body) {
-    tr_jv_t *arr = tr_json_parse(body, strlen(body));
-    assert(tr_jv_is_arr(arr));
-    assert(tr_jv_len(arr) == 1);
-    const tr_jv_t *row = tr_jv_at(arr, 0);
-    assert(tr_jv_is_obj(row));
-    assert(strcmp(tr_jv_str(tr_jv_get(row, "id"), ""), "peer-1") == 0);
-    assert(strcmp(tr_jv_str(tr_jv_get(row, "name"), ""), "Studio") == 0);
-    assert(strcmp(tr_jv_str(tr_jv_get(row, "dns"), ""), "studio.ts.net") == 0);
-    assert(strcmp(tr_jv_str(tr_jv_get(row, "os"), ""), "macOS") == 0);
-    assert(strcmp(tr_jv_str(tr_jv_get(row, "url"), ""), "https://studio.ts.net:7443") == 0);
-    assert(strcmp(tr_jv_str(tr_jv_get(row, "deviceType"), ""), "desktop") == 0);
-    assert(tr_jv_bool(tr_jv_get(row, "available"), true) == false);
-    assert(tr_jv_bool(tr_jv_get(row, "canWake"), false) == true);
-    assert(tr_jv_bool(tr_jv_get(row, "viewing"), true) == false);
-    tr_json_free(arr);
-}
-
 int main(void) {
     char tmpl[] = "/tmp/tr-peers-auth-XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -182,14 +153,6 @@ int main(void) {
     snprintf(host->local_key, sizeof(host->local_key),
              "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
     snprintf(host->direct_token, sizeof(host->direct_token), "A3K9M7");
-    host->ts.running = true;
-    snprintf(host->ts.url, sizeof(host->ts.url), "https://linux.ts.net:7443");
-    host->ts.peer_count = 1;
-    snprintf(host->ts.peers[0].id, sizeof(host->ts.peers[0].id), "peer-1");
-    snprintf(host->ts.peers[0].hostname, sizeof(host->ts.peers[0].hostname), "Studio");
-    snprintf(host->ts.peers[0].dns, sizeof(host->ts.peers[0].dns), "studio.ts.net");
-    snprintf(host->ts.peers[0].os, sizeof(host->ts.peers[0].os), "macOS");
-    host->ts.peers[0].online = false;
 
     assert(tr_host_start_http(host) == 0);
     uint16_t main_port = tailhttp_port(host->http);
@@ -211,17 +174,16 @@ int main(void) {
              (unsigned)main_port, host->local_key);
     http_reply_t r = send_http(main_port, req);
     assert(r.status == 200);
-    assert_peer_row_json(r.body);
+    assert(strcmp(r.body, "[]") == 0);
 
-    /* 2. Tailscale-authenticated remote request -> 200 */
+    /* Forwarded connections no longer have an authentication path. */
     snprintf(req, sizeof(req),
              "GET /api/peers HTTP/1.1\r\n"
              "Host: linux.ts.net:7443\r\n"
              "X-Forwarded-For: 100.64.0.99\r\n"
              "Connection: close\r\n\r\n");
     r = send_http(main_port, req);
-    assert(r.status == 200);
-    assert_peer_row_json(r.body);
+    assert(r.status == 403);
 
     /* 3. Direct Network authenticated remote request -> 403 */
     snprintf(req, sizeof(req),
@@ -271,14 +233,6 @@ int main(void) {
              "Connection: close\r\n\r\n");
     assert(send_http(main_port, req).status == 403);
 
-    g_trusted_proxy = false;
-    snprintf(req, sizeof(req),
-             "GET /api/peers HTTP/1.1\r\n"
-             "Host: linux.ts.net:7443\r\n"
-             "X-Forwarded-For: 100.64.0.99\r\n"
-             "Connection: close\r\n\r\n");
-    assert(send_http(main_port, req).status == 403);
-    g_trusted_proxy = true;
 
     /* 6. Local-only admin route remains 403 for Tailscale remote viewer */
     snprintf(req, sizeof(req),

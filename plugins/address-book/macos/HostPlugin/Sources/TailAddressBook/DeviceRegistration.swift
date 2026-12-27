@@ -3,13 +3,12 @@ import Security
 
 @MainActor
 public final class DeviceRegistration: NSObject {
-    private let address: () -> URL?
-    private var heartbeat: Task<Void, Never>?
     private var interaction: Task<Void, Never>?
     private var status = "Связь ещё не проверена"
 
     public let independent = IndependentHost()
-    private let launchMode: DeviceMode
+    private var launchMode: DeviceMode
+    public var isSettingUp: Bool { interaction != nil || launchMode == .pending || launchMode == .moving || launchMode == .returning }
     public var serverMode: Bool { launchMode.requiresServerMode }
     public nonisolated static func requiresServerMode(_ marker: URL) -> Bool {
         DeviceMode.read(marker).requiresServerMode
@@ -28,64 +27,47 @@ public final class DeviceRegistration: NSObject {
 
     private let marker: URL
     private let shutdown: () async -> Void
-    private let invalidate: () async -> Void
+    private let disableLAN: () throws -> Void
     private var managed: Bool {
         var info = stat()
         return lstat(marker.path, &info) == 0 || errno != ENOENT
     }
 
     public init(marker: URL, shutdown: @escaping () async -> Void,
-                invalidate: @escaping () async -> Void, address: @escaping () -> URL?) {
-        self.invalidate = invalidate
+                disableLAN: @escaping () throws -> Void) {
+        self.disableLAN = disableLAN
         self.marker = marker
         launchMode = DeviceMode.read(marker)
         self.shutdown = shutdown
-        self.address = address
+    }
+
+    // Called before creating any listener. An existing management marker always wins.
+    public func chooseInitialMode() -> Bool {
+        guard launchMode == .standalone, !managed else { return false }
+        let choice = prompt("Подключить этот Mac", "Для доступа по ID вставьте ссылку из портала. Для прямого доступа только в локальной сети выберите LAN.",
+                            buttons: ["Через сервер", "Включить LAN", "Позже"])
+        if choice == 1 { return true }
+        guard choice == 0 else { return false }
+        do { try prepareEnrollment() }
+        catch { prompt("Не удалось начать регистрацию", Self.message(error)) }
+        return false
+    }
+
+    private func prepareEnrollment() throws {
+        guard !managed, try DeviceKey.load() == nil else { throw DeviceError.rejected("existing_registration") }
+        try disableLAN()
+        try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(DeviceMode.pending.rawValue.utf8).write(to: marker, options: .withoutOverwriting)
+        launchMode = .pending
     }
 
     public func start() {
-        guard heartbeat == nil, interaction == nil else { return }
-        if serverMode {
-            do { try startServer() } catch { status = Self.message(error) }
-            return
-        }
-        heartbeat = Task { [weak self] in
-            guard let self else { return }
-            do {
-                guard let binding = try DeviceKey.load(), let id = binding.id else { return }
-                let api = try binding.client()
-                var retry = 5
-                while !Task.isCancelled {
-                    let seconds: Int
-                    do {
-                        let device = try await report(api, id)
-                        try Task.checkCancellation()
-                        if !device.pinSet || device.pendingHost != nil { await invalidate() }
-                        status = device.pinSet ? "Есть связь с сервером" : "Ожидает назначения PIN"
-                        retry = 5
-                        seconds = 30
-                    } catch DeviceError.rejected("device_revoked") {
-                        await invalidate()
-                        status = "Регистрация отозвана"
-                        return
-                    } catch {
-                        try Task.checkCancellation()
-                        status = Self.message(error)
-                        seconds = retry + Int.random(in: 0...5)
-                        retry = min(retry * 2, 300)
-                    }
-                    try await Task.sleep(for: .seconds(seconds))
-                }
-            } catch {
-                if !Task.isCancelled { status = Self.message(error) }
-            }
-        }
+        guard serverMode, interaction == nil else { return }
+        do { try startServer() } catch { status = Self.message(error) }
     }
 
     public func stop() {
         independent.stop()
-        heartbeat?.cancel()
-        heartbeat = nil
         interaction?.cancel()
         interaction = nil
     }
@@ -95,21 +77,20 @@ public final class DeviceRegistration: NSObject {
             menu.addItem(withTitle: "Перенести регистрацию…", action: #selector(migrate), keyEquivalent: "").target = self
         }
         if serverMode, launchMode != .blocked, (try? ServerBinding.store.load()?.migration) != nil {
-            menu.addItem(withTitle: "Вернуть регистрацию Tailscale…", action: #selector(rollbackMigration), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Вернуть прежнюю регистрацию…", action: #selector(rollbackMigration), keyEquivalent: "").target = self
         }
         if serverMode || !managed {
-            menu.addItem(withTitle: "Сервер без Tailscale…", action: #selector(openServer), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Сервер по ID…", action: #selector(openServer), keyEquivalent: "").target = self
         }
         if serverMode {
             if launchMode == .moving || launchMode == .returning { return }
             menu.addItem(withTitle: "Отключить серверный режим…", action: #selector(changeMode), keyEquivalent: "").target = self
             return
         }
-        let item = menu.addItem(withTitle: "Адресная книга…", action: #selector(open), keyEquivalent: "")
-        item.target = self
-        item.toolTip = status
-        menu.addItem(withTitle: managed ? "Снять обязательный контроль…" : "Включить обязательный контроль…",
-                     action: #selector(changeMode), keyEquivalent: "").target = self
+        if managed {
+            menu.addItem(withTitle: "Снять обязательный контроль…",
+                         action: #selector(changeMode), keyEquivalent: "").target = self
+        }
     }
 
     // A portal login alone must never turn off host enforcement.
@@ -129,8 +110,6 @@ public final class DeviceRegistration: NSObject {
 
     @objc private func changeMode() {
         guard interaction == nil else { return }
-        heartbeat?.cancel()
-        heartbeat = nil
         interaction = Task {
             defer {
                 interaction = nil
@@ -138,41 +117,15 @@ public final class DeviceRegistration: NSObject {
             }
             do {
                 if serverMode || managed { try await disableControl() }
-                else { try await enableControl() }
             } catch {
                 prompt("Не удалось изменить режим", Self.message(error))
             }
         }
     }
 
-    private func enableControl() async throws {
-        guard let host = address() else { throw DeviceError.invalidHost }
-        let test = ManagedAccess { _ in }
-        let login = try await test.begin(origin: host.absoluteString)
-        defer { Task { await test.cancel(cookie: login.cookie) } }
-        guard NSWorkspace.shared.open(login.portal) else { throw DeviceError.invalidOrigin }
-        guard prompt("Проверьте вход в браузере",
-                     "Подтвердите запрос с помощью PIN этого Mac в адресной книге. Затем вернитесь сюда.",
-                     buttons: ["Проверить", "Отмена"]) == 0 else { return }
-        guard try await test.poll(cookie: login.cookie) else {
-            prompt("Нет подтверждения", "Повторите проверку и дождитесь подтверждения в браузере.")
-            return
-        }
-        guard prompt("Включить обязательный контроль?",
-                     "Все подключения завершатся. Запустите TailRemote снова. Для удалённого входа потребуются Tailscale HTTPS, сервер и PIN. Ссылки LAN перестанут работать.",
-                     buttons: ["Отмена", "Включить и выйти"]) == 1, authorizeAdmin() else { return }
-        guard host == address(), await test.reserve(cookie: login.cookie, origin: host.absoluteString) != nil
-        else { throw DeviceError.rejected("access_denied") }
-        try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("managed-v1".utf8).write(to: marker, options: .withoutOverwriting)
-        await test.cancel(cookie: login.cookie)
-        await shutdown()
-        NSApp.terminate(nil)
-    }
-
     private func disableControl() async throws {
         guard prompt("Снять обязательный контроль?",
-                     "Регистрация будет отозвана, локальный ключ удалён, сеансы завершены. Запустите TailRemote снова для возврата к штатному входу, включая настроенные ссылки LAN.",
+                     "Регистрация будет отозвана, локальный ключ удалён, сеансы завершены. Запустите TailRemote снова и выберите способ подключения. LAN останется выключенной.",
                      buttons: ["Отмена", "Снять контроль и выйти"]) == 1, authorizeAdmin() else { return }
         var emergency = true
         var recoveryID = "неизвестен"
@@ -209,118 +162,11 @@ public final class DeviceRegistration: NSObject {
             try Data(record.utf8).write(to: marker.appendingPathExtension("recovery-" + UUID().uuidString),
                                         options: .withoutOverwriting)
         }
+        try disableLAN()
         if serverMode { try ServerBinding.store.remove() } else { try DeviceKey.remove() }
         try FileManager.default.removeItem(at: marker)
         await shutdown()
         NSApp.terminate(nil)
-    }
-
-    private func report(_ api: DeviceAPI, _ id: String) async throws -> RegisteredDevice {
-        let request = try api.request("/\(id)/heartbeat", body: DeviceAPI.address(address()))
-        let device = try await api.send(request)
-        guard device.id == id else { throw DeviceError.invalidResponse }
-        if device.revoked { throw DeviceError.rejected("device_revoked") }
-        return device
-    }
-
-    @objc private func open() {
-        guard interaction == nil else { return }
-        heartbeat?.cancel()
-        heartbeat = nil
-        interaction = Task {
-            defer {
-                interaction = nil
-                if !Task.isCancelled { start() }
-            }
-            do {
-                let binding = try DeviceKey.load()
-                if let binding, let id = binding.id {
-                    let api = try binding.client()
-                    do {
-                        let device = try await report(api, id)
-                        try Task.checkCancellation()
-                        try await manage(api, device)
-                    } catch DeviceError.rejected("device_revoked") {
-                        await invalidate()
-                        if managed {
-                            prompt("Регистрация отозвана", "Доступ заблокирован. Для замены регистрации сначала снимите обязательный контроль на этом Mac.")
-                            return
-                        }
-                        if prompt("Регистрация отозвана", "Удалить локальную привязку к \(api.origin)?",
-                                  buttons: ["Отмена", "Удалить"]) == 1 {
-                            try DeviceKey.remove()
-                            status = "Не зарегистрирован"
-                        }
-                    }
-                } else {
-                    guard !managed else {
-                        prompt("Нет привязки", "Удалённый доступ заблокирован. Для новой регистрации сначала снимите обязательный контроль.")
-                        return
-                    }
-                    try await register(binding)
-                }
-            } catch {
-                if !Task.isCancelled { prompt("Адресная книга", Self.message(error)) }
-            }
-        }
-    }
-
-    private func register(_ previous: DeviceKey?) async throws {
-        let endpoint = try DeviceAPI.address(address())
-        let server = NSTextField(string: previous?.origin ?? "")
-        server.placeholderString = "https://book.example.ts.net"
-        let name = NSTextField(string: Host.current().localizedName ?? "Mac")
-        let secret = NSSecureTextField()
-        let choice = prompt("Добавить этот Mac", "Регистрация не меняет правила доступа к рабочему столу.",
-                            buttons: ["Добавить", "Отмена"],
-                            fields: [("Адрес сервера", server), ("Имя компьютера", name), ("Пароль или PIN сервера", secret)])
-        guard choice == 0 else { return }
-        let origin = try DeviceAPI.origin(server.stringValue)
-        let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, !secret.stringValue.isEmpty else { throw DeviceError.rejected("invalid_body") }
-        var binding = previous.flatMap { $0.origin == origin ? $0 : nil } ?? DeviceKey(origin: origin)
-        try binding.save()
-        let api = try binding.client()
-        let request = try api.enrollment(endpoint, name: title, secret: secret.stringValue)
-        secret.stringValue = ""
-        let device = try await api.send(request)
-        binding.id = device.id
-        try binding.save()
-        try Task.checkCancellation()
-        if !device.pinSet { try await assignPIN(api, device) }
-        else { try await manage(api, device) }
-    }
-
-    private func manage(_ api: DeviceAPI, _ device: RegisteredDevice) async throws {
-        var info = "\(api.origin)\n\(device.host):\(device.port)\nID: \(device.id)\nЕсть связь с сервером. "
-        info += device.pinSet ? "PIN назначен." : "Ожидает назначения PIN."
-        if let pending = device.pendingHost {
-            info += "\nНовый адрес \(pending) ожидает подтверждения."
-        }
-        let choice = prompt(device.name, info, buttons: [
-            device.pinSet ? "Сменить PIN" : "Назначить PIN", "Закрыть", "Отозвать…"
-        ])
-        if choice == 0 {
-            try await assignPIN(api, device)
-        } else if choice == 2,
-                  prompt("Отозвать регистрацию?", "Запись станет недоступна в книге. Для повторной регистрации потребуется подтверждение администратора.",
-                         buttons: ["Отмена", "Отозвать"]) == 1 {
-            let response = try await api.send(api.request("/\(device.id)/revoke", body: [:]))
-            guard response.id == device.id && response.revoked else { throw DeviceError.invalidResponse }
-            await invalidate()
-            if !managed { try DeviceKey.remove() }
-            status = "Регистрация отозвана"
-        }
-    }
-
-    private func assignPIN(_ api: DeviceAPI, _ device: RegisteredDevice) async throws {
-        guard let body = try promptPIN(pinSet: device.pinSet) else { return }
-        let saved = try await api.send(api.request("/\(device.id)/pin", body: body))
-        guard saved.id == device.id, saved.pinSet else { throw DeviceError.invalidResponse }
-        await invalidate()
-        prompt("PIN сохранён", managed
-            ? "Для следующего подключения используйте новый PIN. Прежние разрешения отозваны."
-            : "Для проверки PIN при подключении выберите «Включить обязательный контроль…» в меню TailRemote.")
     }
 
     private func promptPIN(pinSet: Bool) throws -> [String: Any]? {
@@ -377,14 +223,16 @@ public final class DeviceRegistration: NSObject {
     private static func message(_ error: Error) -> String {
         switch error {
         case DeviceError.rejected("migration_unavailable"): return "Проверьте резервную копию, ключ, PIN и регистрацию этого Mac. Отозванную регистрацию переносить нельзя."
-        case DeviceError.invalidHost: return "Сначала подключите этот Mac к Tailscale через HTTPS."
+        case DeviceError.rejected("existing_registration"): return "Сохранена прежняя регистрация. Перенесите её через меню."
+        case DeviceError.rejected("invalid_invitation"): return "Скопируйте новую ссылку из портала целиком."
+        case DeviceError.invalidHost: return "Неизвестный адрес компьютера."
         case DeviceError.invalidOrigin: return "Укажите адрес сервера HTTPS без пути, параметров и пароля."
         case DeviceError.invalidPIN, DeviceError.rejected("invalid_pin"):
             return "PIN должен содержать шесть цифр. Проверьте повторный ввод."
         case DeviceError.keychain: return "Нет доступа к ключу устройства в связке ключей macOS."
         case DeviceError.rejected("offline"): return "Нет связи с сервером. Повторите после подключения."
         case DeviceError.rejected("unsupported_version"): return "Обновите сервер и включите поддержку подключений по ID."
-        case BookAPI.Failure.status(401), DeviceError.rejected("unauthorized"): return "Проверьте пароль сервера или текущий PIN."
+        case BookAPI.Failure.status(401), DeviceError.rejected("unauthorized"): return "Проверьте срок приглашения, пароль сервера или текущий PIN."
         case DeviceError.rejected("address_in_use"): return "Этот адрес уже зарегистрирован. Обратитесь к администратору."
         case DeviceError.rejected("rate_limited"): return "Слишком много попыток. Повторите позже."
         case DeviceError.rejected("device_revoked"): return "Регистрация отозвана."
@@ -430,15 +278,10 @@ extension DeviceRegistration {
                     return
                 }
                 if !serverMode {
-                    guard !managed, try DeviceKey.load() == nil else {
-                        prompt("Есть регистрация Tailscale", "Она сохранена без изменений. Для переноса используйте процедуру миграции.")
-                        return
-                    }
                     guard prompt("Перейти в серверный режим?",
-                                 "Удалённые сеансы завершатся. После повторного запуска выберите «Сервер без Tailscale…», чтобы добавить Mac. Вход через LAN и Tailscale будет закрыт.",
+                                 "Удалённые сеансы завершатся. После повторного запуска вставьте приглашение из портала. Вход через LAN будет закрыт.",
                                  buttons: ["Отмена", "Перейти и выйти"]) == 1, authorizeAdmin() else { return }
-                    try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try Data(DeviceMode.pending.rawValue.utf8).write(to: marker, options: .withoutOverwriting)
+                    try prepareEnrollment()
                     await exitForModeChange()
                     return
                 }
@@ -459,36 +302,35 @@ extension DeviceRegistration {
                 status = "Регистрация отозвана"
                 prompt(status, "Для новой регистрации отключите серверный режим через меню.")
             } catch {
-                if !Task.isCancelled { prompt("Сервер без Tailscale", Self.message(error)) }
+                if !Task.isCancelled { prompt("Сервер по ID", Self.message(error)) }
             }
         }
     }
 
     private func exitForModeChange() async {
         independent.stop()
-        heartbeat?.cancel()
         await shutdown()
         NSApp.terminate(nil)
     }
 
     private func enrollServer(_ previous: ServerBinding?) async throws {
-        let server = NSTextField(string: previous?.key.origin ?? "")
-        server.placeholderString = "https://book.example.org"
+        let link = NSSecureTextField()
+        link.placeholderString = "https://…/#enroll=…"
         let name = NSTextField(string: Host.current().localizedName ?? "Mac")
-        let secret = NSSecureTextField()
-        guard prompt("Добавить Mac по ID", "После регистрации специалист назначит PIN клиента.",
+        guard prompt("Добавить Mac по ID", "Вставьте одноразовую ссылку из портала. После регистрации назначьте PIN.",
                      buttons: ["Добавить", "Отмена"],
-                     fields: [("Адрес сервера", server), ("Имя компьютера", name), ("Пароль сервера", secret)]) == 0 else { return }
-        let origin = try DeviceAPI.origin(server.stringValue)
+                     fields: [("Приглашение", link), ("Имя компьютера", name)]) == 0 else { return }
+        let (origin, token) = try DeviceAPI.invitation(link.stringValue)
+        link.stringValue = ""
         let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let password = secret.stringValue
-        secret.stringValue = ""
-        guard !title.isEmpty, !password.isEmpty else { throw DeviceError.rejected("invalid_body") }
+        guard !title.isEmpty else { throw DeviceError.rejected("invalid_body") }
+        guard previous == nil || previous?.key.origin == origin else { throw DeviceError.invalidOrigin }
+        guard prompt("Подключить к серверу?", "\(origin)\nПродолжайте, только если доверяете этому серверу.",
+                     buttons: ["Подключить", "Отмена"]) == 0 else { return }
         var binding = previous.flatMap { $0.key.origin == origin ? $0 : nil } ?? ServerBinding(key: DeviceKey(origin: origin))
         let api = try binding.key.client()
-        try await api.verifyServer(secret: password)
         try ServerBinding.store.save(binding)
-        let device = try await api.sendServer(api.serverEnrollment(name: title, secret: password))
+        let device = try await api.sendServer(api.serverEnrollment(name: title, secret: token))
         binding.device = device
         try ServerBinding.store.save(binding)
         try Task.checkCancellation()
@@ -515,11 +357,14 @@ extension DeviceRegistration {
         guard let saved = result else { return }
         guard saved.pinSet, !saved.revoked else { throw DeviceError.invalidResponse }
         independent.stop()
-        try ServerBinding.store.save(ServerBinding(key: binding.key, device: saved, approved: binding.approved, migration: binding.migration))
+        let updated = ServerBinding(key: binding.key, device: saved, approved: binding.approved, migration: binding.migration)
+        try ServerBinding.store.save(updated)
         try startServer()
-        prompt("PIN сохранён", launchMode == .pending
-               ? "ID \(saved.formattedID). Откройте «Сервер без Tailscale…» для проверки перед включением контроля."
-               : "Прежние разрешения отозваны. Войдите заново с новым PIN.")
+        if launchMode == .pending {
+            try await manageServer(updated, saved)
+        } else {
+            prompt("PIN сохранён", "Прежние разрешения отозваны. Войдите заново с новым PIN.")
+        }
     }
 
     private func manageServer(_ binding: ServerBinding, _ device: ServerDevice) async throws {
@@ -553,7 +398,7 @@ extension DeviceRegistration {
                 guard let url = URL(string: binding.key.origin + "/#probe=" + device.publicId),
                       NSWorkspace.shared.open(url) else { throw DeviceError.invalidOrigin }
                 prompt("Проверьте вход по ID \(device.formattedID)",
-                       "В браузере войдите в книгу и подтвердите проверку с помощью PIN. Затем снова откройте «Сервер без Tailscale…».")
+                       "В браузере войдите в книгу и подтвердите проверку с помощью PIN. Затем снова откройте «Сервер по ID…».")
                 return
             }
             guard prompt("Включить контроль?", "После перезапуска доступ к этому Mac будет возможен по ID и PIN через сервер \(binding.key.origin).",
@@ -647,7 +492,7 @@ extension DeviceRegistration {
             throw DeviceError.rejected("migration_unavailable")
         }
         let secret = NSSecureTextField()
-        guard prompt("Вернуть регистрацию Tailscale?", "Выключите новый сервер. Восстановите прежнюю книгу на \(transfer.source), сверьте изменения PIN и отзывы после снимка. Обязательный контроль сохранится.",
+        guard prompt("Вернуть прежнюю регистрацию?", "Выключите новый сервер. Восстановите прежнюю книгу на \(transfer.source), сверьте изменения PIN и отзывы после снимка. Обязательный контроль сохранится.",
                      buttons: ["Отмена", "Проверить и вернуть"], fields: [("Пароль прежнего сервера", secret)]) == 1,
               authorizeAdmin() else { return }
         let legacy = try binding.key.relocated(to: transfer.source)

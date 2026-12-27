@@ -1,9 +1,6 @@
 #include "transfer/DropTargetProbe.h"
 #include "HostInternal.h"
 #include "ManagedMode.h"
-#ifdef TAILREMOTE_ADDRESS_BOOK
-#include "BookHost.h"
-#endif
 #include "I18n.h"
 #include "Service.h"
 #include "WinFs.h"
@@ -90,7 +87,6 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& local = state.local;
     auto& available = state.available;
     auto& mutex = state.mutex;
-    auto& net = state.net;
     auto& rtc = state.rtc;
     auto& transfer = state.transfer;
     auto& sessions = state.sessions;
@@ -129,12 +125,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     srv.Get("/api/control-state", control);
     srv.Post("/api/control-state", control);
     srv.Post("/api/offer", [&, isDirect, ownerOf](const Req& r, Res& res){
-        if (!isDirect && !test && local(r)) return replyError(res, "Open TailRemote from another tailnet device", 403);
-#ifdef TAILREMOTE_ADDRESS_BOOK
-        book::Reservation reservation;
-        if (managedHost() && !reservation.reserve(r))
-            return replyError(res, "Managed offer denied.", 403);
-#endif
+        if (!isDirect && !test) return replyError(res, "Use server registration or LAN", 403);
         if (!test) wakeDisplay();
         auto offerDoc = parseBody(r.body);
         if (!offerDoc) return replyError(res, "Invalid JSON body", 400);
@@ -145,7 +136,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!parseFrameRate(offer["fps"], fps, &parseErr) || !parseBitrateLimit(offer, cap, &parseErr))
             return replyError(res, parseErr, 400);
 
-        std::string ip, dns, key, idErr;
+        std::string ip, key, idErr;
         if (!generateId(key, &idErr)) return replyError(res, idErr, 400);
         auto owner = ownerOf(r);
         if (!offer["displayID"].isString()) return replyError(res, "Missing displayID", 400);
@@ -182,12 +173,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 ip = resolveDirectHostIP(r.get_header_value("Host"), owner);
                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
             } else {
-                ip = net.ip;
-                if (ip.empty()) return replyError(res, "No Tailscale IPv4 address", 400);
-                if (!test) {
-                    for (const auto& peer : net.peers) for (const auto& address : peer.ips)
-                        if (address == owner) dns = peer.dns;
-                }
+                ip = "127.0.0.1";
             }
             auto outputs=available();
             auto d=std::find_if(outputs.begin(),outputs.end(),[&](const auto& display){return display.id==displayID;});
@@ -228,13 +214,6 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
             return replyError(res, msg, 400);
         };
-        if (!isDirect && !test && reverseActive(dns, offer.boolean("switchDirection",false))) {
-            std::lock_guard lock(mutex);
-            sessions.erase(key);
-            auto doc = MutJsonDoc::object();
-            doc.root().set("code", "reverse-control").set("error", "The other desktop is controlling this one.");
-            return reply(res, doc, 409);
-        }
         {
             std::lock_guard lock(mutex);
             if (!sessions.contains(key)) return replyError(res, "Session closed", 404);
@@ -273,13 +252,6 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (sessions.find(key) == sessions.end()) {
                 return replyError(res, isDirect ? "Authentication required." : "Session closed", isDirect ? 401 : 404);
             }
-#ifdef TAILREMOTE_ADDRESS_BOOK
-            // Bind before replacing other clients. An expired offer must leave them running.
-            if (managedHost() && !reservation.bind(key)) {
-                sessions.erase(key);
-                return replyError(res, "Managed access expired.", 403);
-            }
-#endif
             if (!clientId.empty()) {
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
                     if (it->first != key && it->second.clientId != clientId) {
@@ -305,21 +277,14 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         std::shared_ptr<Session> session;
         std::string ip;
         std::string networkPath;
-#ifdef TAILREMOTE_ADDRESS_BOOK
-        if (managedHost() && !local(r) && !book::allowed(r))
-            return replyError(res, "Managed access expired.", 403);
-#endif
         bool sessDirect = false;
         {
             std::lock_guard lock(mutex);
             auto i = sessions.find(r.segment);
             if (i == sessions.end() || i->second.owner != ownerOf(r)) return replyError(res, "Session closed", 404);
             session = i->second.session;
-            ip = i->second.hostIP.empty() ? net.ip : i->second.hostIP;
+            ip = i->second.hostIP;
             sessDirect = i->second.direct;
-            if (!sessDirect) {
-                networkPath = lookupPeerNetworkInfo(net.peers, i->second.owner).networkPath;
-            }
             if (r.method == "DELETE") {
                 recordSessionDiagLocked(state, session->diagnostics());
                 sessions.erase(i);

@@ -136,3 +136,86 @@ func TestNoRedirect(t *testing.T) {
 		t.Fatal("accepted redirect")
 	}
 }
+
+func TestReleaseRedirect(t *testing.T) {
+	source, _ := http.NewRequest("GET", latest+"darwin-arm64.json", nil)
+	for raw, ok := range map[string]bool{
+		"https://github.com/Shu1t3/tailremote/releases/download/book-v3.0.0/darwin-arm64.json": true,
+		"https://release-assets.githubusercontent.com/file?signature=value":                    true,
+		"http://release-assets.githubusercontent.com/file":                                     false,
+		"https://github.com/other/tailremote/releases/download/x/y":                            false,
+		"https://github.com.evil.example/file":                                                 false,
+		"https://user@objects.githubusercontent.com/file":                                      false,
+	} {
+		r, _ := http.NewRequest("GET", raw, nil)
+		if (releaseRedirect(r, []*http.Request{source}) == nil) != ok {
+			t.Fatal(raw)
+		}
+		if releaseRedirect(r, []*http.Request{source, r, r, r}) == nil {
+			t.Fatal("redirect loop")
+		}
+	}
+}
+
+func TestIdleRequiresOneSuccessfulStatus(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX status fixture")
+	}
+	fixture := filepath.Join(t.TempDir(), "host")
+	for _, test := range []struct {
+		output string
+		code   int
+		want   bool
+	}{
+		{"Sessions: none", 0, true}, {"Sessions:   none\r\n", 0, true}, {"Sessions: 1", 0, false},
+		{"Sessions:\n  viewer", 0, false}, {"Server unavailable", 0, false},
+		{"Sessions: none\nSessions: 1", 0, false}, {"Sessions: none", 1, false},
+	} {
+		body := "#!/bin/sh\n[ \"$1\" = status ] || exit 2\nprintf '%s\\n' '" + test.output + "'\nexit " + string(rune('0'+test.code)) + "\n"
+		if err := os.WriteFile(fixture, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if idle(fixture) != test.want {
+			t.Errorf("status %q exit %d", test.output, test.code)
+		}
+	}
+}
+
+func TestInstallers(t *testing.T) {
+	for _, tc := range []struct{ target, other, name string }{
+		{"windows-amd64", "darwin-arm64", "TailRemote-3.0.0-windows-x64.msi"},
+		{"darwin-arm64", "windows-amd64", "TailRemote-3.0.0-macos-arm64.dmg"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			testInstaller(t, tc.target, tc.other, tc.name)
+		})
+	}
+}
+func testInstaller(t *testing.T, target, other, name string) {
+	dir := t.TempDir()
+	keyDir := filepath.Join(dir, "keys")
+	if err := keys(keyDir); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, name)
+	if err := writeNew(file, []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	m := filepath.Join(dir, target+".json")
+	pub := filepath.Join(keyDir, "public.key")
+	if err := sign(filepath.Join(keyDir, "private.key"), target, "50331648", file, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := inspect(pub, m, target); err != nil {
+		t.Fatal(err)
+	}
+	if inspect(pub, m, other) == nil {
+		t.Fatal("wrong platform accepted")
+	}
+	if err := os.WriteFile(file, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if inspect(pub, m, target) == nil {
+		t.Fatal("tampered installer accepted")
+	}
+}

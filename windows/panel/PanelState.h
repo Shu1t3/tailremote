@@ -95,8 +95,6 @@ ShareTab loadShareTab();
 void saveShareTab(ShareTab tab);
 
 // PanelLayout.cpp
-bool isTailscaleHttpsRequired();
-bool isTailscaleUnexpectedError();
 float desiredCardHeight();
 void fitWindowHeight();
 void layoutDevices();

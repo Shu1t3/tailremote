@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"time"
 
@@ -31,6 +32,16 @@ type serverConfig struct {
 }
 
 const markerValue = "server-v2"
+
+var inviteToken = regexp.MustCompile(`^tr1_[A-Za-z0-9_-]{43}$`)
+
+func nativePlatform() string {
+	if runtime.GOOS == "linux" {
+		return "linux"
+	}
+	// macOS uses the Swift host. Go fixtures also exercise the Windows protocol.
+	return "windows"
+}
 
 var publicID = regexp.MustCompile("^[0-9]{12}$")
 var sixDigits = regexp.MustCompile("^[0-9]{6}$")
@@ -58,7 +69,7 @@ func readConfig(dir string) (serverConfig, error) {
 	if err := read(path, &c); err != nil {
 		return serverConfig{}, err
 	}
-	if len(c.Seed) != ed25519.SeedSize || c.Platform != "windows" {
+	if len(c.Seed) != ed25519.SeedSize || c.Platform != nativePlatform() {
 		return serverConfig{}, errStorage
 	}
 	if origin, err := Origin(c.Server); err != nil || c.Server != origin {
@@ -126,7 +137,7 @@ func withServer(origin, secret string, action func(api) error) error {
 		return err
 	}
 	mode := caps.ServerMode
-	if mode.APIVersion != 2 || mode.SignalingVersion != 1 || !mode.ConnectByID || !mode.RegistrationByID || !slices.Contains(mode.Platforms, "windows") {
+	if mode.APIVersion != 2 || mode.SignalingVersion != 1 || !mode.ConnectByID || !mode.RegistrationByID || !slices.Contains(mode.Platforms, nativePlatform()) {
 		return errUpgrade
 	}
 	for _, cmd := range []string{"status", "start", "offer", "answer", "end"} {
@@ -177,13 +188,16 @@ func RegisterServer(dir, server, name, secret string) (ServerInfo, error) {
 		if !absent(marker) && !serverMarker(dir) {
 			return ServerInfo{}, errDenied
 		}
-		c.Device = Device{Server: origin, Platform: "windows", Seed: make([]byte, ed25519.SeedSize)}
+		c.Device = Device{Server: origin, Platform: nativePlatform(), Seed: make([]byte, ed25519.SeedSize)}
 		rand.Read(c.Seed)
 	} else if err != nil || c.Active || c.Server != origin {
 		return ServerInfo{}, errDenied
 	}
-	if err = withServer(origin, secret, nil); err != nil {
-		return ServerInfo{}, err
+	// Invitations grant enrollment only. Never send them to the portal login.
+	if !inviteToken.MatchString(secret) {
+		if err = withServer(origin, secret, nil); err != nil {
+			return ServerInfo{}, err
+		}
 	}
 	path := filepath.Join(dir, markerValue)
 	if fresh {
@@ -199,7 +213,7 @@ func RegisterServer(dir, server, name, secret string) (ServerInfo, error) {
 		}
 	}
 	key := c.client().key.Public().(ed25519.PublicKey)
-	err = c.update("", map[string]any{"name": name, "platform": "windows", "version": "trbook/2", "mode": "server", "signalingVersion": 1, "secret": secret, "publicKey": base64.StdEncoding.EncodeToString(key)})
+	err = c.update("", map[string]any{"name": name, "platform": c.Platform, "version": "trbook/2", "mode": "server", "signalingVersion": 1, "secret": secret, "publicKey": base64.StdEncoding.EncodeToString(key)})
 	if err != nil {
 		return ServerInfo{}, err
 	}

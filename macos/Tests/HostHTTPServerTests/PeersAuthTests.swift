@@ -60,83 +60,28 @@ final class PeersAuthTests: XCTestCase {
         return try client.response()
     }
 
-    private func assertPeerPayload(_ data: Data) throws {
-        let obj = try JSONSerialization.jsonObject(with: data)
-        let arr = try XCTUnwrap(obj as? [[String: Any]])
-        XCTAssertEqual(arr.count, 1)
-        let row = arr[0]
-        XCTAssertEqual(row["id"] as? String, "peer-1")
-        XCTAssertEqual(row["name"] as? String, "Studio")
-        XCTAssertEqual(row["dns"] as? String, "studio.ts.net")
-        XCTAssertEqual(row["os"] as? String, "macOS")
-        XCTAssertEqual(row["url"] as? String, "https://studio.ts.net:7443")
-        XCTAssertEqual(row["deviceType"] as? String, "desktop")
-        XCTAssertEqual(row["available"] as? Bool, true)
-        XCTAssertEqual(row["canWake"] as? Bool, true)
-        XCTAssertEqual(row["viewing"] as? Bool, false)
-    }
-
     func testPeersEndpointAuthBoundaries() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemote-peers-auth-\(UUID())")
         let webRoot = root.appendingPathComponent("web")
         try FileManager.default.createDirectory(at: webRoot, withIntermediateDirectories: true)
         try Data("<html></html>".utf8).write(to: webRoot.appendingPathComponent("index.html"))
 
-        let sampleNode = try XCTUnwrap(TSAccess.Node(dictionary: [
-            "ID": "peer-1",
-            "HostName": "Studio",
-            "DNSName": "studio.ts.net.",
-            "OS": "macOS",
-            "Online": true,
-            "TailscaleIPs": ["100.64.0.20"],
-        ]))
-        let samplePeer = DesktopPeer(
-            id: "peer-1",
-            name: "Studio",
-            hostName: "Studio",
-            available: true,
-            latencyMs: 8,
-            networkPath: "direct",
-            viewing: false,
-            deviceType: "desktop",
-            url: URL(string: "https://studio.ts.net:7443"),
-            lan: [LANInterface(mac: "aa:bb:cc:dd:ee:ff", ip: "192.168.1.20", broadcast: "192.168.1.255", subnet: "192.168.1.0/24")]
-        )
-
         let directPort = try unusedPort()
         let directToken = "A3K9M7"
         let host = await MainActor.run { () -> HostController in
             let controller = HostController()
-            controller.access = TSAccess(
-                url: URL(string: "https://mac.ts.net:7443")!,
-                addresses: ["100.64.0.10"],
-                peers: [sampleNode]
-            )
             controller.directConfig = DirectNetworkConfig(enabled: true, port: directPort, token: directToken)
-            controller.peersDiscoverer = { nodes in
-                PeerDiscovery.peersJSONPayload(peers: [samplePeer], nodes: nodes)
-            }
             return controller
         }
-
-        final class ProxyGate: @unchecked Sendable {
-            let lock = NSLock()
-            var trusted = true
-        }
-        let proxyGate = ProxyGate()
 
         let srv = HostHTTPServer(
             webRoot: webRoot,
             port: 0,
             handler: { req in await host.handle(req) },
             createUpload: { _, _, _, _, _, _ in throw PlatformError("unused", status: 500) },
-            downloadLookup: { _ in nil },
-            tailscaleProxyVerifier: { _, _, _ in
-                proxyGate.lock.withLock { proxyGate.trusted }
-            }
+            downloadLookup: { _ in nil }
         )
         server = srv
-        await srv.setRemoteURL(URL(string: "https://mac.ts.net:7443")!)
         runTask = Task { try await srv.run() }
         try await srv.waitUntilListening()
         let listeningPort = await srv.listeningPort
@@ -151,17 +96,16 @@ final class PeersAuthTests: XCTestCase {
             on: mainPort
         )
         XCTAssertEqual(localResp.status, 200)
-        try assertPeerPayload(localResp.body)
+        XCTAssertEqual(try JSONDecoder().decode([String].self, from: localResp.body), [])
 
-        // 2. Tailscale-authenticated remote request -> 200
+        // 2. Former remote proxy -> 403
         let tsResp = try request(
             "/api/peers",
             hostHeader: "mac.ts.net:7443",
             headers: ["X-Forwarded-For": "100.64.0.99"],
             on: mainPort
         )
-        XCTAssertEqual(tsResp.status, 200)
-        try assertPeerPayload(tsResp.body)
+        XCTAssertEqual(tsResp.status, 403)
 
         // 3. Direct Network authenticated remote request -> 403
         let directAuthResp = try request(
@@ -199,16 +143,6 @@ final class PeersAuthTests: XCTestCase {
             on: mainPort
         )
         XCTAssertEqual(funnel.status, 403)
-
-        proxyGate.lock.withLock { proxyGate.trusted = false }
-        let untrustedProxy = try request(
-            "/api/peers",
-            hostHeader: "mac.ts.net:7443",
-            headers: ["X-Forwarded-For": "100.64.0.99"],
-            on: mainPort
-        )
-        XCTAssertEqual(untrustedProxy.status, 403)
-        proxyGate.lock.withLock { proxyGate.trusted = true }
 
         // 6. Local-only admin route remains rejected (403) for Tailscale remote viewers
         let remoteDirectPost = try request(

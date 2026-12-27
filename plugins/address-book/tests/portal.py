@@ -207,6 +207,45 @@ def check_registry(page):
     expect(card.locator("a")).to_have_count(0)
 
 
+def check_server_card(first, second, code):
+    formatted = " ".join(code[i:i+4] for i in range(0, 12, 4))
+    card = first.locator("article").filter(has_text=formatted)
+    expect(card).to_contain_text("macOS")
+    expect(card).to_contain_text("В сети")
+    expect(card.locator("a")).to_have_attribute("href", "/viewer/#connect=" + code)
+    first.fill("#query", code)
+    expect(card).to_be_visible()
+    card.locator(".star").click()
+    expect(card.locator(".star")).to_have_attribute("aria-pressed", "true")
+    first.fill("#query", "")
+    folder(first, "Хосты")
+    first.locator('[data-section="all"]').first.click()
+    edit(first, "Mac", "Mac для пилота")
+    expect(first.locator('[name="host"]')).to_have_count(0)
+    first.select_option('[name="folderId"]', label="Хосты")
+    first.fill('[name="tags"]', "Лаборатория, macOS")
+    first.fill('[name="note"]', "Заметка")
+    button(first, "Сохранить").click()
+    expect(first.locator("dialog")).not_to_be_visible()
+    button(second, "Обновить книгу").click()
+    expect(second.locator("article")).to_contain_text("Mac для пилота")
+    expect(second.locator("article")).to_contain_text("Лаборатория")
+    expect(second.locator("article footer")).to_contain_text("Хосты")
+    second.locator('[data-section="devices"]').click()
+    second.locator('[data-device]').click()
+    expect(second.locator("dialog")).to_contain_text("Заметка")
+    expect(second.locator("dialog a")).to_have_attribute("href", "/viewer/#connect=" + code)
+    button(second, "Закрыть").click()
+    assert code not in (first.evaluate("localStorage.getItem('tailremote.book.v1.snapshot')") or "")
+    # A heartbeat change must update the card even when the book cursor stays unchanged.
+    data = first.evaluate("fetch('/api/v2/devices').then(r => r.json())")
+    data["devices"][0]["state"] = "offline"
+    first.route("**/api/v2/devices", lambda route: route.fulfill(json=data))
+    first.bring_to_front()
+    expect(card).to_contain_text("Не в сети", timeout=11000)
+    expect(card.locator("a")).to_have_count(0)
+
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch(
         channel=os.getenv("TAILREMOTE_CHROME_CHANNEL"),
@@ -215,6 +254,11 @@ with sync_playwright() as pw:
     a = browser.new_context()
     b = browser.new_context()
     first, second = login(a), login(b)
+    if len(sys.argv) > 3 and sys.argv[3]:
+        check_server_card(first, second, sys.argv[3])
+        assert not errors, errors
+        browser.close()
+        sys.exit(0)
     folder(first, "Офис")
     folder(first, "Студия")
     add(first, "Монтаж", "studio.example.ts.net", "Видео, macOS")

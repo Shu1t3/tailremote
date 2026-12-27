@@ -1,7 +1,7 @@
 pkgname=tailremote
 pkgver=2.0.0
 pkgrel=1
-pkgdesc="Pure-C11 remote desktop host for Hyprland, Omarchy & Wayland over Tailscale"
+pkgdesc="Pure-C11 remote desktop host for Hyprland, Omarchy & Wayland"
 arch=('x86_64' 'aarch64')
 url="https://github.com/LewisOrton/tailremote"
 license=('AGPL-3.0-only')
@@ -12,7 +12,6 @@ optdepends=(
     'hyprland: Wayland desktop capture and input integration'
     'libnotify: desktop notifications via notify-send'
     'waybar: Omarchy status bar module'
-    'tailscale: Tailnet HTTPS access'
     'x264: software H.264 encoder fallback'
 )
 install=tailremote.install

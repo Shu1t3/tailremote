@@ -71,7 +71,7 @@ bool tr_settings_path(char *out, size_t cap) {
     return n > 0 && (size_t)n < cap;
 }
 
-int tr_settings_lock_acquire(const char *path) {
+static int acquire_lock(const char *path, int flags) {
     if (!path || !path[0]) return -1;
     if (!verify_or_repair_parent_dir(path, true)) return -1;
 
@@ -88,13 +88,16 @@ int tr_settings_lock_acquire(const char *path) {
     }
     (void)fchmod(fd, 0600);
 
-    while (flock(fd, LOCK_EX) != 0) {
+    while (flock(fd, LOCK_EX | flags) != 0) {
         if (errno == EINTR) continue;
         close(fd);
         return -1;
     }
     return fd;
 }
+
+int tr_settings_lock_acquire(const char *path) { return acquire_lock(path, 0); }
+int tr_settings_try_lock(const char *path) { return acquire_lock(path, LOCK_NB); }
 
 void tr_settings_lock_release(int lock_fd) {
     if (lock_fd < 0) return;
@@ -266,7 +269,7 @@ static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out
     if (!tr_jv_is_obj(dn)) return;
     const tr_jv_t *en = tr_jv_get(dn, "enabled");
     if (en && en->type == TR_JV_BOOL) {
-        out->enabled = en->u.b;
+        out->enabled = en->u.b && tr_jv_bool(tr_jv_get(dn, "lanOptIn"), false);
         out->has_enabled = true;
     }
     uint16_t p = TR_DIRECT_DEFAULT_PORT;
@@ -295,11 +298,12 @@ static bool write_settings_state_locked(const char *path,
     if (write_direct) {
         tr_jb_kv_obj_begin(&jb, "directNetwork");
         tr_jb_kv_bool(&jb, "enabled", dn->enabled);
+        tr_jb_kv_bool(&jb, "lanOptIn", dn->enabled);
         tr_jb_kv_uint(&jb, "port", dn->port ? dn->port : TR_DIRECT_DEFAULT_PORT);
         tr_jb_kv_str(&jb, "token", dn->token);
         tr_jb_obj_end(&jb);
     }
-    tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
+    tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "server");
     tr_jb_obj_end(&jb);
 
     size_t len = 0;
@@ -317,11 +321,11 @@ void tr_settings_load_direct(tr_direct_settings_t *out) {
     tr_json_free(root);
 }
 
-bool tr_settings_resolve_direct_enabled(const tr_direct_settings_t *cfg, bool tailscale_installed) {
+bool tr_settings_resolve_direct_enabled(const tr_direct_settings_t *cfg) {
     if (cfg && cfg->has_enabled) {
         return cfg->enabled;
     }
-    return !tailscale_installed;
+    return false;
 }
 
 bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {

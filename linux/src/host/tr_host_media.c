@@ -41,7 +41,10 @@ static void on_encoded_packet(const tr_encoded_pkt_t *pkt, void *userdata) {
     vf.rtp_timestamp_90khz = rtp_ts;
     vf.is_keyframe = pkt->is_keyframe ? 1 : 0;
 
-    tailrtc_send_video_frame_ex(s->rtc, &vf);
+    if (tailrtc_send_video_frame_ex(s->rtc, &vf) != 0) return;
+#ifdef TR_ADDRESS_BOOK
+    if (s->path.id && !s->started) s->started = tr_book_path_started(&s->path);
+#endif
     atomic_fetch_add(&s->frames_encoded, 1);
     s->total_encode_sec += pkt->encode_ms / 1000.0;
 }
@@ -156,9 +159,6 @@ static void on_rtc_connected(void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
     if (!s || atomic_load(&s->tearing_down)) return;
     atomic_store(&s->connected, true);
-#ifdef TR_ADDRESS_BOOK
-    if (s->managed) tr_book_ok("connected", s->id, NULL);
-#endif
     atomic_store(&s->disconnected_ms, 0);
     atomic_store(&s->force_idr, true);
     pthread_mutex_lock(&s->media_mu);
@@ -235,6 +235,9 @@ static void on_rtc_datachannel_open(void *userdata, const char *label) {
 void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, size_t len) {
     if (!s || !data || len == 0) return;
 
+#ifdef TR_ADDRESS_BOOK
+    if (s->path.id && !tr_book_path_input(&s->path, data, len)) return;
+#endif
     uint8_t op = data[0];
     tr_input_t *in = s->input ? s->input : (s->host ? s->host->input : NULL);
 
@@ -331,7 +334,7 @@ static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size
     tr_host_media_on_datachannel_message((tr_session_t *)userdata, data, len);
 }
 
-tailrtc_t *tr_host_create_rtc(tr_session_t *s) {
+tailrtc_config_t tr_host_rtc_config(tr_session_t *s) {
     tailrtc_config_t rcfg;
     memset(&rcfg, 0, sizeof(rcfg));
     rcfg.user_data = s;
@@ -344,8 +347,12 @@ tailrtc_t *tr_host_create_rtc(tr_session_t *s) {
     rcfg.max_bitrate_bps = s->max_bitrate_bps;
     rcfg.min_bitrate_bps = 300000u;
     rcfg.mtu = 1200;
-    rcfg.tailscale_only = (!s->direct && !s->host->cfg.allow_local_offer) ? 1 : 0;
 
+    return rcfg;
+}
+
+tailrtc_t *tr_host_create_rtc(tr_session_t *s) {
+    tailrtc_config_t rcfg = tr_host_rtc_config(s);
     return tailrtc_create(&rcfg);
 }
 
@@ -362,9 +369,6 @@ void tr_host_start_audio(tr_session_t *s) {
 
 void tr_host_teardown_session_resources(tr_session_t *s) {
     if (!s) return;
-#ifdef TR_ADDRESS_BOOK
-    if (s->managed) tr_book_ok("ended", s->id, NULL);
-#endif
     atomic_store(&s->tearing_down, true);
     atomic_store(&s->connected, false);
     if (s->audio) {

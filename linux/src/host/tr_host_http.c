@@ -1,6 +1,5 @@
 #include "tr_host_internal.h"
 #include "tr_settings.h"
-#include "tr_tailscale_proxy_peer.h"
 
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -14,26 +13,9 @@ static bool is_loopback_ip(const char *ip) {
     return ip && (strcmp(ip, "127.0.0.1") == 0 || strcmp(ip, "::1") == 0);
 }
 
-static bool extract_xff_last_ip(const tailhttp_req_t *req, char *out, size_t cap) {
-    if (!req || !out || cap == 0) return false;
-    const char *xff = tailhttp_header(req, "X-Forwarded-For");
-    if (!xff || !xff[0]) return false;
-    const char *last = strrchr(xff, ',');
-    const char *p = last ? last + 1 : xff;
-    while (*p == ' ' || *p == '\t') p++;
-    snprintf(out, cap, "%s", p);
-    size_t l = strlen(out);
-    while (l > 0 && (out[l - 1] == ' ' || out[l - 1] == '\t')) out[--l] = '\0';
-    return out[0] != '\0';
-}
-
 void tr_host_get_caller_ip(const tr_host_t *host, const tailhttp_req_t *req, bool is_direct_req,
                            char *out, size_t cap) {
-    if (!is_direct_req && !host->cfg.direct_mode) {
-        if (extract_xff_last_ip(req, out, cap)) {
-            return;
-        }
-    }
+    (void)host; (void)is_direct_req;
     snprintf(out, cap, "%s", req->peer_ip);
 }
 
@@ -52,21 +34,6 @@ bool tr_host_is_local_request(const tr_host_t *host, const tailhttp_req_t *req, 
     return tailhttp_const_time_eq(local_hdr, host->local_key);
 }
 
-static bool is_tailnet_ip(const char *ip) {
-    if (!ip || !ip[0]) return false;
-    struct in_addr v4;
-    if (inet_pton(AF_INET, ip, &v4) == 1) {
-        uint32_t addr = ntohl(v4.s_addr);
-        return (addr & 0xFFC00000u) == 0x64400000u;
-    }
-    struct in6_addr v6;
-    if (inet_pton(AF_INET6, ip, &v6) == 1) {
-        return v6.s6_addr[0] == 0xfd && v6.s6_addr[1] == 0x7a &&
-               v6.s6_addr[2] == 0x11 && v6.s6_addr[3] == 0x5c &&
-               v6.s6_addr[4] == 0xa1 && v6.s6_addr[5] == 0xe0;
-    }
-    return false;
-}
 
 static int auth_rate_limit_retry_after(tr_host_t *host, const char *ip) {
     uint64_t now = tr_host_now_ms();
@@ -173,6 +140,10 @@ tailhttp_server_t *tr_host_start_direct_listener(tr_host_t *host, uint16_t port)
 }
 
 static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+    if (host->managed) {
+        tailhttp_send_error(conn, 403, "LAN disabled on managed hosts.", NULL, false);
+        return;
+    }
     tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
     const tr_jv_t *en_val = tr_jv_get(body, "enabled");
     const tr_jv_t *port_val = tr_jv_get(body, "port");
@@ -321,18 +292,16 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
 
 static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                                 const tailhttp_req_t *req, bool is_direct_req) {
-    /* Reject public Tailscale Funnel requests */
-    if (tailhttp_header(req, "Tailscale-Funnel-Request") != NULL) {
-        tailhttp_send_error(conn, 403, "Private connection required.", NULL, false);
-        return;
-    }
-
     const char *host_hdr = tailhttp_header(req, "Host");
     if (!host_hdr || !host_hdr[0]) {
         tailhttp_send_error(conn, 403, "Host header required.", NULL, false);
         return;
     }
 
+    if (is_direct_req && (!tr_lan_peer(req->peer_ip) || tailhttp_header(req, "X-Forwarded-For"))) {
+        tailhttp_send_error(conn, 403, "Local network required.", NULL, false);
+        return;
+    }
     bool local = tr_host_is_local_request(host, req, is_direct_req);
     char expected_origin[320];
     expected_origin[0] = '\0';
@@ -344,28 +313,8 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         snprintf(expected_origin, sizeof(expected_origin), "http://127.0.0.1:%u",
                  (unsigned)bound_port);
     } else {
-        char caller_ip[64] = {0};
-        uint16_t bound_port = host->http ? tailhttp_port(host->http) : host->cfg.port;
-        if (!is_loopback_ip(req->peer_ip) ||
-            !tr_tailscale_is_trusted_loopback_proxy(req->peer_ip, req->peer_port, bound_port) ||
-            !extract_xff_last_ip(req, caller_ip, sizeof(caller_ip))) {
-            tailhttp_send_error(conn, 403, "Private connection required.", NULL, false);
-            return;
-        }
-        bool allowed = false;
-        pthread_mutex_lock(&host->mu);
-        if (strncmp(host->ts.url, "https://", 8) == 0 && host->ts.url[8] != '\0') {
-            const char *ts_authority = host->ts.url + 8;
-            if (strcmp(host_hdr, ts_authority) == 0 && is_tailnet_ip(caller_ip)) {
-                snprintf(expected_origin, sizeof(expected_origin), "%s", host->ts.url);
-                allowed = true;
-            }
-        }
-        pthread_mutex_unlock(&host->mu);
-        if (!allowed) {
-            tailhttp_send_error(conn, 403, "Unknown host.", NULL, false);
-            return;
-        }
+        tailhttp_send_error(conn, 403, "Local key required.", NULL, false);
+        return;
     }
 
     /* Enforce Origin match on state-changing API requests */
@@ -378,17 +327,9 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         }
     }
 
-    if (host->managed && !local) {
-        if (is_direct_req) {
-            tailhttp_send_error(conn, 403, "Managed access requires Tailscale HTTPS.", NULL, false);
-            return;
-        }
-#ifdef TR_ADDRESS_BOOK
-        if (tr_book_handled(host, conn, req, expected_origin)) return;
-#else
-        tailhttp_send_error(conn, 403, "Managed access unavailable.", NULL, false);
+    if (host->managed && (!local || strcmp(req->method, "GET") || strcmp(req->path, "/api/status"))) {
+        tailhttp_send_error(conn, 403, "Managed access only.", NULL, false);
         return;
-#endif
     }
 
     /* Direct Network authentication */
@@ -567,7 +508,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/offer") == 0) {
-        tr_host_handle_offer(host, conn, req, is_direct_req, direct_auth_gen, NULL);
+        tr_host_handle_offer(host, conn, req, is_direct_req, direct_auth_gen);
         return;
     }
 

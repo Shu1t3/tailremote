@@ -3,7 +3,6 @@
 #include "HostInternal.h"
 #include "ManagedMode.h"
 #ifdef TAILREMOTE_ADDRESS_BOOK
-#include "BookHost.h"
 #include "BookServer.h"
 #endif
 #include "mdns/DirectMdns.h"
@@ -35,92 +34,11 @@ void replyError(Res& res, std::string_view msg, int status) {
 JsonDoc parseBody(const std::string& text) {
     return JsonDoc::parse(text);
 }
-void registerPeersRoute(http::Server& server, HostState& state, ProgressiveDiscovery& progDisc,
-                        std::atomic<bool>& quitting, std::function<void()> onLocalRequest) {
-    server.Get("/api/peers", [&state, &progDisc, &quitting, onLocalRequest = std::move(onLocalRequest)](const Req& r, Res& res) {
-        if (onLocalRequest && state.local && state.local(r)) onLocalRequest();
-        std::vector<TailnetPeer> peers;
-        bool online = false;
-        {
-            std::lock_guard lock(state.mutex);
-            online = !state.net.authority.empty();
-            peers = state.net.peers;
-        }
-        auto writePeers = [&](const std::vector<TailnetPeer>& list, bool complete) {
-            auto outDoc = MutJsonDoc::array();
-            for (const auto& p : list) {
-                auto row = outDoc.root().pushObj();
-                row.set("id", p.id)
-                   .set("name", p.name)
-                   .set("dns", p.dns)
-                   .set("os", p.os)
-                   .set("url", p.url.empty() ? (p.dns.empty() ? std::string() : ("https://" + p.dns + ":7443")) : p.url)
-                   .set("deviceType", p.deviceType.empty() ? "laptop" : p.deviceType)
-                   .set("available", p.available)
-                   .set("canWake", !p.lan.empty())
-                   .set("viewing", p.viewing);
-                if (!p.lan.empty()) {
-                    row.set("mac", p.lan.front().mac)
-                       .set("broadcast", p.lan.front().broadcast)
-                       .set("subnet", p.lan.front().subnet);
-                }
-                if (p.latencyMs) row.set("latencyMs", *p.latencyMs);
-                if (!p.networkPath.empty()) row.set("networkPath", p.networkPath);
-                if (!p.lastSeen.empty()) row.set("lastSeen", p.lastSeen);
-            }
-            res.set_header("X-Discovery-Complete", complete ? "1" : "0");
-            reply(res, outDoc);
-        };
-        if (!online) return writePeers({}, true);
-
-        const bool progressive = r.has_param("progressive") && r.get_param_value("progressive") == "1";
-        if (!progressive) {
-            auto found = availableDesktops(peers);
-            return writePeers(found, true);
-        }
-
-        size_t seen = 0;
-        if (r.has_param("seen")) {
-            auto val = r.get_param_value("seen");
-            uint64_t parsed = 0;
-            auto [end, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed);
-            if (ec == std::errc{} && end == val.data() + val.size()) seen = static_cast<size_t>(parsed);
-        }
-        std::thread prevWorker;
-        std::vector<TailnetPeer> snapshot;
-        bool complete = true;
-        {
-            std::unique_lock lock(progDisc.mu);
-            if (!progDisc.running && (!progDisc.finished || seen == 0)) {
-                if (progDisc.worker.joinable()) prevWorker = std::move(progDisc.worker);
-                progDisc.running = true;
-                progDisc.finished = false;
-                progDisc.partial.clear();
-                progDisc.worker = std::thread([&progDisc, peers = std::move(peers)]() {
-                    auto finalList = availableDesktops(peers, [&](const std::vector<TailnetPeer>& partial) {
-                        std::lock_guard lk(progDisc.mu);
-                        progDisc.partial = partial;
-                        progDisc.cv.notify_all();
-                    });
-                    std::lock_guard lk(progDisc.mu);
-                    progDisc.partial = std::move(finalList);
-                    progDisc.running = false;
-                    progDisc.finished = true;
-                    progDisc.cv.notify_all();
-                });
-            }
-            if (prevWorker.joinable()) {
-                lock.unlock();
-                prevWorker.join();
-                lock.lock();
-            }
-            progDisc.cv.wait_for(lock, std::chrono::seconds(15), [&] {
-                return quitting.load() || !progDisc.running || progDisc.partial.size() > seen;
-            });
-            snapshot = progDisc.partial;
-            complete = !progDisc.running || quitting.load();
-        }
-        writePeers(snapshot, complete);
+// Retain the local panel contract. Server peers come from the address book.
+void registerPeersRoute(http::Server& server) {
+    server.Get("/api/peers", [](const Req&, Res& res) {
+        res.set_header("X-Discovery-Complete", "1");
+        reply(res, MutJsonDoc::array());
     });
 }
 } // namespace host_detail
@@ -158,7 +76,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
     } localKeyCleanup{persistLocalKey, state.localKey, localKeyOverride};
     state.web = std::move(web);
-    if (!test && independentHost()) {
+    if (!test && (independentHost() || managedHost())) {
 #ifdef TAILREMOTE_ADDRESS_BOOK
         return book::serveIndependent(state, quitting, errOut);
 #else
@@ -186,7 +104,6 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     DirectMdnsAdvertiser directMdns;
 
     auto& mutex = state.mutex;
-    auto& net = state.net;
     auto& directCfg = state.directCfg;
     auto& directError = state.directError;
     auto& lastSessionError = state.lastSessionError;
@@ -204,21 +121,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             directMdns.stop();
             return;
         }
-        std::string authority;
         bool directOn = false;
         {
             std::lock_guard lock(mutex);
-            authority = net.authority;
             directOn = directCfg.enabled;
-        }
-        if (!authority.empty()) {
-            uint16_t servePort = 7443;
-            if (auto colon = authority.rfind(':'); colon != std::string::npos) {
-                unsigned long parsed = std::strtoul(authority.c_str() + colon + 1, nullptr, 10);
-                if (parsed > 0 && parsed <= 65535) servePort = static_cast<uint16_t>(parsed);
-            }
-            directMdns.start(deviceName(), {}, servePort, {}, "https://" + authority);
-            return;
         }
         if (directOn && directServer && boundDirectPort > 0) {
             auto ifaces = listDirectInterfaces();
@@ -229,55 +135,6 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         directMdns.stop();
     };
 
-    auto syncMdns = [&] {
-        std::lock_guard dlock(directServerMutex);
-        syncMdnsLocked();
-    };
-
-    (void)managedHost(); // Latch the local policy before opening listeners.
-#ifdef TAILREMOTE_ADDRESS_BOOK
-    auto accessWatcher = book::watch(sessions, mutex);
-#endif
-
-    auto refresh = [&] {
-        bool wasConnected = false;
-        {
-            std::lock_guard lock(mutex);
-            wasConnected = !net.authority.empty();
-        }
-        auto attempt = [&]() -> TailnetResult {
-            TailnetResult r;
-            if (test) {
-                r.net.ip = "127.0.0.1";
-                return r;
-            }
-            r = readTailnet();
-            if (!r.ok()) return r;
-            if (!configureServe(r.net, r.error, &r.errKind)) {
-                if (r.errKind == TailnetErrKind::None) r.errKind = TailnetErrKind::Fatal;
-            }
-            return r;
-        };
-        TailnetResult res = attempt();
-        if (!res.ok() && res.errKind == TailnetErrKind::Transient && wasConnected) {
-            for (int i = 0; i < 10 && !quitting; ++i) Sleep(200);
-            if (quitting) return;
-            res = attempt();
-        }
-        Tailnet current = std::move(res.net);
-        if (!res.ok()) {
-            current.authority.clear();
-            current.error = res.error;
-        }
-#ifdef TAILREMOTE_ADDRESS_BOOK
-        if (!test) book::refresh(current.authority);
-#endif
-        {
-            std::lock_guard lock(mutex);
-            net = std::move(current);
-        }
-        syncMdns();
-    };
     state.available = [test, fixtureWindow, testOutput] {
         auto outputs = displays();
         if (test && testOutput)
@@ -310,7 +167,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                !state.localKey.empty() &&
                constantTimeEqual(r.get_header_value(settings::kLocalKeyHeader), state.localKey);
     };
-    registerTailnetAuth(server, state);
+    registerLocalAuth(server, state);
     updaterMgr.setOnStateChanged([&](const updater::RemoteSnapshot& snap) {
         if (quitting) return;
         uint8_t stateCode = 0;
@@ -473,21 +330,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         return true;
     };
 
-    ProgressiveDiscovery progDisc;
-    auto joinProgDisc = [&] {
-        std::thread toJoin;
-        {
-            std::lock_guard lock(progDisc.mu);
-            progDisc.cv.notify_all();
-            if (progDisc.worker.joinable()) toJoin = std::move(progDisc.worker);
-        }
-        if (toJoin.joinable()) toJoin.join();
-    };
-
     registerCommonRoutes(server, false, state);
-    registerPeersRoute(server, state, progDisc, quitting, [&] {
-        if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
-    });
+    registerPeersRoute(server);
     server.Post("/api/settings", [&](const Req& r,Res& res){
         if (!state.local(r) || test) return replyError(res, "Local settings required", 403);
         auto bodyDoc = parseBody(r.body);
@@ -502,7 +346,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         reply(res, outDoc);
     });
     server.Post("/api/direct", [&](const Req& r, Res& res){
-        if (!state.local(r) || (test && !options)) return replyError(res, "Local access required.", 403);
+        if ((!test && (managedHost() || independentHost())) || !state.local(r) || (test && !options)) return replyError(res, "Local access required.", 403);
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
@@ -568,9 +412,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
     }
     rtc.startHevcProbe();
-    if (test) refresh();
     std::jthread maintenance([&](std::stop_token stop){
-        if (!test && !stop.stop_requested() && !quitting) refresh();
         unsigned ticks = 0;
         bool powerActive = false;
         while (!stop.stop_requested() && !quitting) {
@@ -663,12 +505,6 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 }
             }
             if (ticks % 100 == 0) expireAuthFailures(state);
-            bool online = false;
-            {
-                std::lock_guard lock(mutex);
-                online = !net.authority.empty();
-            }
-            if ((online && ticks % 100 == 0) || (!online && ticks % 40 == 0)) refresh();
         }
         if (powerActive) SetThreadExecutionState(ES_CONTINUOUS);
         server.stop();
@@ -679,14 +515,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     maintenance.request_stop();
     maintenance.join();
     directMdns.stop();
-    joinProgDisc();
     updaterMgr.setOnStateChanged(nullptr);
-#ifdef TAILREMOTE_ADDRESS_BOOK
-    if (accessWatcher.joinable()) {
-        accessWatcher.request_stop();
-        accessWatcher.join();
-    }
-#endif
     sessions.clear();
     if (state.physicalModes) restoreModes();
     return true;

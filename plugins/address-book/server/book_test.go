@@ -45,7 +45,12 @@ func (c bookClient) page(path string) wirePage {
 
 func (c bookClient) write(status int, method, path, body string, version int, key string) wireItem {
 	c.t.Helper()
-	r := httptest.NewRequest(method, testOrigin+"/api/v1/"+path, strings.NewReader(body))
+	return c.writeAPI(status, method, "/api/v1/"+path, body, version, key)
+}
+
+func (c bookClient) writeAPI(status int, method, path, body string, version int, key string) wireItem {
+	c.t.Helper()
+	r := httptest.NewRequest(method, testOrigin+path, strings.NewReader(body))
 	r.AddCookie(c.cookie)
 	r.Header.Set("Origin", testOrigin)
 	r.Header.Set("Content-Type", "application/json")

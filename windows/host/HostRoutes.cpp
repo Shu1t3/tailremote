@@ -1,8 +1,5 @@
 #include "HostInternal.h"
 #include "ManagedMode.h"
-#ifdef TAILREMOTE_ADDRESS_BOOK
-#include "BookHost.h"
-#endif
 #include "DisplayModes.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
@@ -175,7 +172,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& local = state.local;
     auto& available = state.available;
     auto& mutex = state.mutex;
-    auto& net = state.net;
     auto& rtc = state.rtc;
     auto& transfer = state.transfer;
     auto& updaterMgr = state.updaterMgr;
@@ -231,14 +227,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         const std::string skippedVer = hostLocal ? skippedUpdateVersion() : std::string{};
         const auto updateSnap = updaterMgr.snapshot();
 
-        std::string netAuthority;
-        std::string netError;
         std::string sessionErr;
         std::string sessionErrCode;
         std::string vddInstallErr;
         DirectConfig directCfgSnap;
         std::string directErrSnap;
-        std::vector<TailnetPeer> peersSnap;
         struct SessionRow {
             std::string id;
             bool direct = false;
@@ -249,8 +242,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         std::vector<SessionRow> sessionRows;
         {
             std::lock_guard lock(mutex);
-            netAuthority = net.authority;
-            netError = net.error;
             sessionRows.reserve(sessions.size());
             for (const auto& [sid, active] : sessions) {
                 SessionRow row;
@@ -258,11 +249,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 row.direct = active.direct;
                 row.diag = active.session->diagnostics();
                 recordSessionDiagLocked(state, row.diag);
-                if (!active.direct) {
-                    auto info = lookupPeerNetworkInfo(net.peers, active.owner);
-                    row.peerId = std::move(info.peerId);
-                    row.networkPath = std::move(info.networkPath);
-                }
                 sessionRows.push_back(std::move(row));
             }
             if (state.lastSessionErrorCode == "session-locked" && !sessionLocked) {
@@ -277,15 +263,12 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
             directCfgSnap = directCfg;
             directErrSnap = directError;
-            if (!cachedPeers.empty()) {
-                peersSnap = net.peers;
-            }
         }
 
         payload.set("name", deviceName())
                .set("platform", "windows")
                .set("deviceType", deviceType())
-               .set("url", netAuthority.empty() ? std::string() : "https://" + netAuthority)
+               .set("url", std::string{})
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true);
         auto codecs = payload.addArr("codecs");
@@ -305,7 +288,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("gpu", d.gpu).set("hdr", d.hdr);
         }
         payload.set("connections", static_cast<uint64_t>(sessionRows.size()))
-               .set("networkError", netError)
+               .set("networkError", std::string{})
                .set("launchAtLogin", loginLaunch)
                .set("remoteUnlock", hasService)
                .set("displayModes", physicalModes)
@@ -352,19 +335,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             };
             std::vector<WakeableRow> wakeable;
             for (const auto& entry : cachedPeers) {
-                bool isOnline = false;
                 std::string lastSeen;
-                for (const auto& p : peersSnap) {
-                    if (p.id == entry.id || (!entry.dns.empty() && p.dns == entry.dns)) {
-                        if (p.online) {
-                            isOnline = true;
-                        } else {
-                            lastSeen = p.lastSeen;
-                        }
-                        break;
-                    }
-                }
-                if (isOnline) continue;
                 for (const auto& iface : entry.lan) {
                     if (wol::matchesSubnet(localLans, iface.subnet, iface.ip)) {
                         wakeable.push_back({entry.id, entry.name, entry.deviceType, iface.mac, iface.broadcast, iface.subnet, std::move(lastSeen)});
@@ -396,17 +367,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     };
     srv.Get("/api/status", [&, buildStatusDoc](const Req& r, Res& res){
         auto doc = buildStatusDoc(r);
-#ifdef TAILREMOTE_ADDRESS_BOOK
-        if (managedHost() && !local(r)) {
-            auto safe = book::invoke("status", doc.dump());
-            if (book::failed(safe)) return replyError(res, "Managed status unavailable.", 403);
-            return res.set_content(std::move(safe), "application/json");
-        }
-#endif
         reply(res, doc);
     });
     srv.Post("/api/wake", [&, isDirect](const Req& r, Res& res) {
-        if (isDirect) return replyError(res, "Tailnet access required.", 403);
+        if (isDirect) return replyError(res, "Local access required.", 403);
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc || !bodyDoc.root().isObject()) {
             return replyError(res, "Invalid JSON body.", 400);
@@ -418,24 +382,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             auto cached = wol::findCachedPeer(peerQuery);
             auto targetInterfaces = wol::resolveInterfaces(peerQuery, cached ? &*cached : nullptr);
             if (!targetInterfaces.empty()) {
-                std::vector<TailnetPeer> peersSnap;
-                {
-                    std::lock_guard lock(mutex);
-                    peersSnap = net.peers;
-                }
-                const auto localLans = wol::activeLanInterfaces();
-                bool hasLocalMatch = false;
-                for (const auto& iface : targetInterfaces) {
-                    if (wol::matchesSubnet(localLans, iface.subnet, iface.ip)) {
-                        hasLocalMatch = true;
-                        break;
-                    }
-                }
-                std::vector<TailnetPeer> onlinePeers;
-                if (!hasLocalMatch) {
-                    onlinePeers = availableDesktops(peersSnap);
-                }
-                auto wr = wol::wakeInterfaces(targetInterfaces, {}, onlinePeers, deviceName());
+                auto wr = wol::wakeInterfaces(targetInterfaces, {}, deviceName());
                 if (!wr.ok) return replyError(res, wr.error, wr.httpStatus);
                 auto out = MutJsonDoc::object();
                 out.root().set("ok", true).set("mac", wr.mac).set("via", wr.via).set("relayed", wr.relayed);
@@ -720,17 +667,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_header("Cache-Control", "public, max-age=86400");
     });
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
-#ifdef TAILREMOTE_ADDRESS_BOOK
-        if (managedHost() && !local(r)) {
-            auto html = readSmallFile(fs::join(web, L"index.html"));
-            auto pos = html.find("<script");
-            auto script = book::invoke("script");
-            if (pos == std::string::npos || book::failed(script))
-                return replyError(res, "Viewer unavailable.", 403);
-            html.insert(pos, script);
-            return res.set_content(std::move(html), "text/html; charset=utf-8");
-        }
-#endif
         bool allowInline = !isDirect;
         if (isDirect) {
             std::string tok;

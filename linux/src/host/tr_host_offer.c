@@ -6,63 +6,6 @@
 #include <string.h>
 #include <strings.h>
 
-static bool check_peer_reverse_control(const char *peer_dns, uint16_t https_port, bool switch_direction) {
-    if (!peer_dns || !peer_dns[0]) return false;
-    const tr_curl_api_t *curl = tr_curl_get();
-    if (!curl) return false;
-
-    void *easy = curl->easy_init();
-    if (!easy) return false;
-
-    char origin[320];
-    char url[384];
-    if (https_port == 443) {
-        snprintf(origin, sizeof(origin), "https://%s", peer_dns);
-    } else {
-        snprintf(origin, sizeof(origin), "https://%s:%u", peer_dns, (unsigned)https_port);
-    }
-    snprintf(url, sizeof(url), "%s/api/control-state", origin);
-
-    char resp_buf[512];
-    resp_buf[0] = '\0';
-    tr_curl_buf_t resp = { .buf = resp_buf, .cap = sizeof(resp_buf), .len = 0 };
-    void *hdrs = NULL;
-
-    (void)curl->easy_setopt(easy, TR_CURLOPT_URL, url);
-    (void)curl->easy_setopt(easy, TR_CURLOPT_PROXY, "");
-    (void)curl->easy_setopt(easy, TR_CURLOPT_NOSIGNAL, 1L);
-    (void)curl->easy_setopt(easy, TR_CURLOPT_TIMEOUT_MS, 3000L);
-    (void)curl->easy_setopt(easy, TR_CURLOPT_CONNECTTIMEOUT_MS, 2000L);
-    (void)curl->easy_setopt(easy, TR_CURLOPT_WRITEFUNCTION, tr_curl_write_buf_cb);
-    (void)curl->easy_setopt(easy, TR_CURLOPT_WRITEDATA, &resp);
-
-    if (switch_direction) {
-        char origin_hdr[352];
-        snprintf(origin_hdr, sizeof(origin_hdr), "Origin: %s", origin);
-        hdrs = curl->slist_append(hdrs, origin_hdr);
-        (void)curl->easy_setopt(easy, TR_CURLOPT_POST, 1L);
-        (void)curl->easy_setopt(easy, TR_CURLOPT_POSTFIELDSIZE, 0L);
-        (void)curl->easy_setopt(easy, TR_CURLOPT_HTTPHEADER, hdrs);
-    }
-
-    bool viewing = false;
-    if (curl->easy_perform(easy) == 0) {
-        long code = 0;
-        (void)curl->easy_getinfo(easy, TR_CURLINFO_RESPONSE_CODE, &code);
-        if (code == 200 && resp.len > 0) {
-            tr_jv_t *root = tr_json_parse(resp.buf, resp.len);
-            if (tr_jv_is_obj(root)) {
-                viewing = tr_jv_bool(tr_jv_get(root, "viewing"), false);
-            }
-            tr_json_free(root);
-        }
-    }
-
-    if (hdrs) curl->slist_free_all(hdrs);
-    curl->easy_cleanup(easy);
-    return viewing && !switch_direction;
-}
-
 static void release_pending_offer_locked(tr_host_t *host, uint64_t offer_id,
                                          bool *out_invalidated, bool *out_replaced) {
     bool invalidated = false;
@@ -91,17 +34,10 @@ static void release_pending_offer(tr_host_t *host, uint64_t offer_id) {
     if (need_wake) tr_host_wake_reaper(host);
 }
 
-static bool is_desktop_peer_os(const char *os) {
-    if (!os || !os[0]) return false;
-    return strcasecmp(os, "macos") == 0 ||
-           strcasecmp(os, "windows") == 0 ||
-           strcasecmp(os, "linux") == 0;
-}
-
 void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
-                          bool is_direct_req, uint64_t offer_direct_gen, char *reservation) {
+                          bool is_direct_req, uint64_t offer_direct_gen) {
     if (!is_direct_req && !host->cfg.allow_local_offer && tr_host_is_local_request(host, req, is_direct_req)) {
-        tailhttp_send_error(conn, 403, "Open TailRemote from another tailnet device", NULL, false);
+        tailhttp_send_error(conn, 403, "Open TailRemote from a LAN device", NULL, false);
         return;
     }
     tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
@@ -134,7 +70,6 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     }
     bool want_audio = tr_jv_bool(tr_jv_get(body, "audio"), false);
     bool show_cursor = tr_jv_bool(tr_jv_get(body, "showCursor"), false);
-    bool switch_direction = !reservation && tr_jv_bool(tr_jv_get(body, "switchDirection"), false);
     char client_id[65] = {0};
     const char *raw_cid = tr_jv_str(tr_jv_get(body, "clientId"), NULL);
     if (raw_cid) {
@@ -230,33 +165,6 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         return;
     }
 
-    if (!is_direct_req && !host->cfg.direct_mode) {
-        char peer_dns[256] = {0};
-        uint16_t https_port = host->cfg.https_port;
-        pthread_mutex_lock(&host->mu);
-        bool is_self = (host->ts.ipv4[0] && strcmp(host->ts.ipv4, owner) == 0) ||
-                       (host->ts.ipv6[0] && strcmp(host->ts.ipv6, owner) == 0);
-        if (!is_self && host->ts.running) {
-            for (size_t i = 0; i < host->ts.peer_count; ++i) {
-                const tr_ts_peer_t *p = &host->ts.peers[i];
-                bool ip_match = (p->ipv4[0] && strcmp(p->ipv4, owner) == 0) ||
-                                (p->ipv6[0] && strcmp(p->ipv6, owner) == 0);
-                if (ip_match && p->dns[0] && is_desktop_peer_os(p->os)) {
-                    snprintf(peer_dns, sizeof(peer_dns), "%s", p->dns);
-                    break;
-                }
-            }
-        }
-        pthread_mutex_unlock(&host->mu);
-        if (peer_dns[0] && check_peer_reverse_control(peer_dns, https_port, switch_direction)) {
-            release_pending_offer(host, offer_id);
-            tr_json_free(body);
-            tailhttp_send_error(conn, 409, "The other desktop is controlling this one.",
-                                "reverse-control", false);
-            return;
-        }
-    }
-
     /* Verify display exists */
     tr_display_t displays[TR_MAX_DISPLAYS];
     int dcount = tr_capture_list_displays(displays, TR_MAX_DISPLAYS);
@@ -278,18 +186,8 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     char ip_storage[8][64];
     const char *host_ips[8];
     size_t ip_count = 0;
-    char ts_ipv4[64] = {0};
-    if (!is_direct_req) {
-        pthread_mutex_lock(&host->mu);
-        snprintf(ts_ipv4, sizeof(ts_ipv4), "%s", host->ts.ipv4);
-        pthread_mutex_unlock(&host->mu);
-    }
-    if (!is_direct_req && ts_ipv4[0]) {
-        snprintf(ip_storage[ip_count], 64, "%s", ts_ipv4);
-        host_ips[ip_count] = ip_storage[ip_count];
-        ip_count++;
-    } else {
-        size_t n = tr_tailscale_local_ipv4s(ip_storage, 7);
+    {
+        size_t n = tr_local_ipv4s(ip_storage, 7);
         for (size_t i = 0; i < n; ++i) {
             host_ips[ip_count] = ip_storage[i];
             ip_count++;
@@ -309,7 +207,6 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         return;
     }
     s->in_use = true;
-    s->managed = reservation != NULL;
     if (!tr_host_generate_random_hex(s->id, 16)) {
         free(s);
         release_pending_offer(host, offer_id);
@@ -428,18 +325,6 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
          host->direct_auth_gen != offer_direct_gen)) {
         direct_revoked = true;
     }
-#ifdef TR_ADDRESS_BOOK
-    if (reservation && !stopping_now && !direct_revoked && !offer_invalidated && !offer_replaced) {
-        /* Serialize binding and publication with the expiry worker. */
-        if (!tr_book_ok("bind", reservation, s->id)) {
-            pthread_mutex_unlock(&host->mu);
-            tr_host_teardown_session_resources(s);
-            tailhttp_send_error(conn, 403, "Managed access expired.", NULL, false);
-            return;
-        }
-        *reservation = 0;
-    }
-#endif
     if (!stopping_now && !direct_revoked && !offer_invalidated && !offer_replaced) {
         if (s->client_id[0]) {
             for (int i = 0; i < TR_MAX_SESSIONS; ++i) {

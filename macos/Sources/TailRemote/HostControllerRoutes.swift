@@ -60,7 +60,7 @@ extension HostController {
         var status: [String: Any] = [
             "name": deviceName,
             "platform": "macos",
-            "url": access?.url.absoluteString as Any,
+            "url": NSNull(),
             "sameDevice": isSameDeviceRequest(req),
             "networkError": networkError as Any, "displayError": displayError as Any,
             "screenRecording": system.screenRecording,
@@ -83,7 +83,7 @@ extension HostController {
 
     @inline(never)
     func handleWake(_ req: HostRequest) async throws -> Any {
-        guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }
+        guard req.local else { throw PlatformError("Local access required.", status: 403) }
         let body = try JSONObject.decode(req.body)
         let localName = deviceName
         if req.local, let peerQuery = try JSONObject.optString(body, "peer"), !peerQuery.isEmpty {
@@ -91,16 +91,11 @@ extension HostController {
             let targetInterfaces = WakeOnLAN.resolveInterfaces(for: peerQuery, cached: cached)
             if !targetInterfaces.isEmpty {
                 let localLANs = WakeOnLAN.activeLANInterfaces()
-                let hasLocalMatch = targetInterfaces.contains {
-                    WakeOnLAN.matchesSubnet(interfaces: localLANs, subnet: $0.subnet, ip: $0.ip)
-                }
-                let accessPeers = access?.peers
                 let result: WakeResult = try await withCheckedThrowingContinuation { cont in
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let discovered = hasLocalMatch ? [] : ((try? PeerDiscovery.discoverSync(recent: [:], nodes: accessPeers)) ?? [])
                         cont.resume(with: Result {
                             try WakeOnLAN.wakeInterfaces(
-                                targetInterfaces, onlinePeers: discovered, localDeviceName: localName, localLANs: localLANs
+                                targetInterfaces, onlinePeers: [], localDeviceName: localName, localLANs: localLANs
                             )
                         })
                     }
@@ -207,32 +202,15 @@ extension HostController {
         }
         do {
             let parsed = try parseOffer(req)
-            let hostIPs: [String]
-            let viewer: TSAccess.Node?
-            if req.direct {
-                guard let hostIP = DirectNetwork.resolveHostIP(hostHeader: req.hostHeader, clientIP: req.clientIP) else {
-                    throw PlatformError("No active IPv4 interface available for Direct Network.", status: 500)
-                }
-                hostIPs = [hostIP]
-                viewer = nil
-            } else {
-                let link: TSAccess.Link
-                if let cached = try access?.cachedLink(from: req.clientIP) {
-                    link = cached
-                } else {
-                    link = try await withCheckedThrowingContinuation { cont in
-                        TSAccess.link(from: req.clientIP) { cont.resume(with: $0) }
-                    }
-                }
-                hostIPs = link.hostIPs
-                viewer = link.viewer
+            guard req.direct, let hostIP = DirectNetwork.resolveHostIP(hostHeader: req.hostHeader, clientIP: req.clientIP) else {
+                throw PlatformError("LAN access required.", status: 403)
             }
             let result = try await media.answer(
                 sdp: parsed.sdp, displayID: parsed.display, fps: parsed.fps,
                 maxBitrateMbps: parsed.maxBitrateMbps, showCursor: parsed.showCursor,
                 codec: parsed.codec, preferredCodec: parsed.preferredCodec, hevcLevel: parsed.hevcLevel,
                 maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
-                hostIPs: hostIPs, viewer: viewer, direct: req.direct,
+                hostIPs: [hostIP], direct: true,
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
                 switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace,
                 deferClientReplacement: req.deferClientReplacement

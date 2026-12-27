@@ -3,58 +3,110 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
-/* This worker never waits for the HTTP reaper or Tailscale discovery. */
+/* The worker owns this session exclusively. It never enters the HTTP session
+ * table. The bridge checks the current grant again on every send and input. */
+static tr_session_t *open_stream(tr_host_t *h, TRBookRemoteFn call, const TRBookEvent *event) {
+    tr_display_t d[TR_MAX_DISPLAYS];
+    if (tr_capture_list_displays(d, TR_MAX_DISPLAYS) < 1) return NULL;
+    tr_session_t *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    s->host = h;
+    s->fps = 30;
+    s->show_cursor = true;
+    s->codec = TR_CODEC_H264;
+    s->target_bitrate_bps = s->max_bitrate_bps = 4000000;
+    snprintf(s->display_id, sizeof(s->display_id), "%s", d[0].id);
+    pthread_mutex_init(&s->media_mu, NULL);
+    atomic_init(&s->force_idr, true);
+    s->input = tr_input_create_for_display(s->display_id);
+    tailrtc_config_t cfg = tr_host_rtc_config(s);
+    if (!tr_book_path_offer(&s->path, call, event, &cfg)) goto failed;
+    s->rtc = s->path.rtc;
+    tailrtc_stats_t stats = {0};
+    tailrtc_get_stats(s->rtc, &stats);
+    s->capture_limits = tr_capture_fit_resolve_h264(stats.negotiated_profile_level_id);
+    s->cap = tr_host_create_capture(s);
+    if (!s->cap || tr_capture_start(s->cap) != 0) goto failed;
+    if (s->input) tr_input_set_portal_session(s->input, tr_capture_get_portal_session(s->cap));
+    return s;
+failed:
+    tr_host_teardown_session_resources(s);
+    return NULL;
+}
+
+static bool dispatch(tr_session_t *s, int kind, const TRBookEvent *e) {
+    if (kind == TRB_DISPLAY) return e->a == 1;
+    if (kind == TRB_AUDIO) {
+        if (e->a && !s->audio) tr_host_start_audio(s);
+        if (!e->a && s->audio) {
+            tr_audio_stop(s->audio);
+            tr_audio_destroy(s->audio);
+            s->audio = NULL;
+        }
+        return true;
+    }
+    if (kind == TRB_QUALITY) {
+        if (e->a < 1 || e->a > 120 || e->b < 1 || e->b > 100000) return false;
+        pthread_mutex_lock(&s->media_mu);
+        s->fps = e->a;
+        s->max_bitrate_bps = e->b * 1000;
+        atomic_store(&s->pending_bitrate_bps, s->max_bitrate_bps);
+        atomic_store(&s->pending_bitrate_dirty, true);
+        pthread_mutex_unlock(&s->media_mu);
+        tr_capture_set_fps(s->cap, e->a);
+        return true;
+    }
+    return tr_book_path_receive(&s->path, kind, e);
+}
+
 static void *watch(void *arg) {
     tr_host_t *h = arg;
-    char previous[sizeof(h->ts.url)] = "";
-    bool initialized = false;
+    TRBookRemoteFn call = tr_book_remote();
+    if (call(TR_BOOK_ABI, TRB_OPEN, 0, h->book_dir, strlen(h->book_dir), 1, 0) != 1) return NULL;
+    tr_session_t *s = NULL;
+    TRBookEvent e;
+    uint64_t next_stats = 0, previous = 0;
     while (!atomic_load(&h->book_stop)) {
-        char origin[sizeof(previous)];
-        pthread_mutex_lock(&h->mu);
-        snprintf(origin, sizeof(origin), "%s", h->ts.running ? h->ts.url : "");
-        pthread_mutex_unlock(&h->mu);
-        if (!initialized || strcmp(origin, previous)) {
-            initialized = tr_book_ok("host", origin, TAILREMOTE_VERSION);
-            if (initialized) strcpy(previous, origin);
+        int kind = call(TR_BOOK_ABI, TRB_NEXT, 0, &e, sizeof(e), 0, 0);
+        if (kind < 0) break;
+        if (s && call(TR_BOOK_ABI, TRB_ACTIVE, s->path.id, NULL, 0, 0, 0) != 1) {
+            tr_host_teardown_session_resources(s);
+            s = NULL;
         }
-        if (h->managed) {
-            for (;;) {
-                char *expired = initialized ? tr_book_call("expired", NULL, NULL, NULL, NULL) : NULL;
-                bool failed = !expired || *expired == '!';
-                atomic_store(&h->book_ready, !failed);
-                tr_session_t *dead[TR_MAX_SESSIONS];
-                int n = 0;
-                pthread_mutex_lock(&h->mu);
-                for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
-                    tr_session_t *s = h->sessions[i];
-                    if (s && s->managed && (failed || !strcmp(s->id, expired)) &&
-                        tr_host_detach_session_locked(h, s)) dead[n++] = s;
-                }
-                if (n) {
-                    tr_host_refresh_idle_inhibit_locked(h);
-                    tr_host_update_idle_state_locked(h);
-                }
-                pthread_mutex_unlock(&h->mu);
-                for (int i = 0; i < n; ++i) tr_host_teardown_session_resources(dead[i]);
-                bool more = !failed && *expired;
-                free(expired);
-                if (!more) break;
-            }
+        if (kind == TRB_OFFER && !s) {
+            atomic_store(&h->book_ready, true);
+            s = open_stream(h, call, &e);
+            next_stats = tr_host_now_ms() + 1000;
+            previous = 0;
+            if (!s) call(TR_BOOK_ABI, TRB_FAILED, e.id, NULL, 0, 0, 0);
+        } else if (kind && s && e.id == s->path.id && !dispatch(s, kind, &e)) {
+            call(TR_BOOK_ABI, TRB_FAILED, e.id, NULL, 0, 0, 0);
+            tr_host_teardown_session_resources(s);
+            s = NULL;
         }
-        usleep(initialized ? 100000 : 500000);
+        uint64_t now = tr_host_now_ms();
+        if (s && now >= next_stats) {
+            uint64_t frames = atomic_load(&s->frames_encoded);
+            pthread_mutex_lock(&s->media_mu);
+            int kbps = s->target_bitrate_bps / 1000;
+            pthread_mutex_unlock(&s->media_mu);
+            call(TR_BOOK_ABI, TRB_STATS, s->path.id, NULL, 0, (int)(frames - previous), kbps);
+            previous = frames;
+            next_stats = now + 1000;
+        }
+        atomic_store(&h->book_ready, s != NULL);
     }
+    call(TR_BOOK_ABI, TRB_STOP, 0, NULL, 0, 0, 0);
+    tr_host_teardown_session_resources(s);
+    atomic_store(&h->book_ready, false);
     return NULL;
 }
 
 void tr_book_host_start(tr_host_t *h) {
-    if (h->cfg.direct_mode || !*h->book_dir) return;
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/device.json", h->book_dir);
-    struct stat st;
-    if (lstat(path, &st) || !S_ISREG(st.st_mode) || !tr_book_load(h->book_dir)) return;
+    if (!h->managed || h->cfg.direct_mode || !*h->book_dir || !tr_book_load(h->book_dir)) return;
+    TRBookRemoteFn call = tr_book_remote();
+    if (!call || call(TR_BOOK_ABI, TRB_VERSION, 0, NULL, 0, 0, 0) != sizeof(TRBookEvent)) return;
     atomic_store(&h->book_stop, false);
     h->book_running = pthread_create(&h->book_thread, NULL, watch, h) == 0;
 }
@@ -64,58 +116,4 @@ void tr_book_host_stop(tr_host_t *h) {
     atomic_store(&h->book_stop, true);
     pthread_join(h->book_thread, NULL);
     h->book_running = false;
-    atomic_store(&h->book_ready, false);
-    tr_book_ok("stop", NULL, NULL);
-}
-
-static const char security[] = "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
-
-/* Called only for a managed remote request after Tailscale and Origin checks. */
-bool tr_book_handled(tr_host_t *h, tailhttp_conn_t *conn, const tailhttp_req_t *req, const char *origin) {
-    const char *cookie = tailhttp_header(req, "Cookie");
-    char *result = NULL;
-    if (!atomic_load(&h->book_ready)) goto denied;
-    if (!strcmp(req->method,"POST") && !strcmp(req->path,"/api/managed/begin")) {
-        result = tr_book_call("begin", origin, NULL, NULL, NULL);
-        if (!result || *result == '!') goto denied;
-        char *json = strchr(result, '\n');
-        if (!json || json-result > 256 || strchr(result, '\r')) goto denied;
-        *json++ = 0;
-        char headers[512];
-        snprintf(headers, sizeof(headers), "%sSet-Cookie: %s; Secure; HttpOnly; SameSite=Strict; Path=/\r\n", security, result);
-        tailhttp_send_json(conn, 200, json, strlen(json), headers);
-    } else if (!strcmp(req->method,"POST") && !strcmp(req->path,"/api/managed/poll")) {
-        result = tr_book_call("poll", origin, cookie, NULL, NULL);
-        if (!result || *result == '!') goto denied;
-        tailhttp_send_json(conn, 200, result, strlen(result), security);
-    } else {
-        result = tr_book_call("allow", origin, cookie, req->method, req->path);
-        bool allowed = result && !strcmp(result, "OK");
-        free(result);
-        result = NULL;
-        if (!allowed) {
-            if (strcmp(req->method,"GET") || (strcmp(req->path,"/") && strcmp(req->path,"/index.html") &&
-                strncmp(req->path,"/display/",9))) goto denied;
-            result = tr_book_call("page", NULL, NULL, NULL, NULL);
-            if (!result || *result == '!') goto denied;
-            tailhttp_send_bytes(conn, 200, "text/html; charset=utf-8", result, strlen(result), security);
-        } else if (!strcmp(req->path, "/api/managed/current")) {
-            tailhttp_send_json(conn, 200, "{}", 2, security);
-        } else if (!strcmp(req->path, "/api/offer")) {
-            if (!req->body || memchr(req->body, 0, req->body_len)) goto denied;
-            char *body = strndup(req->body, req->body_len);
-            if (!body) goto denied;
-            result = tr_book_call("reserve", origin, cookie, body, NULL);
-            free(body);
-            if (!result || !*result || *result == '!') goto denied;
-            tr_host_handle_offer(h, conn, req, false, 0, result);
-            if (*result) tr_book_ok("fail", result, NULL);
-        } else return false;
-    }
-    free(result);
-    return true;
-denied:
-    free(result);
-    tailhttp_send_error(conn, 403, "Managed access required.", NULL, false);
-    return true;
 }

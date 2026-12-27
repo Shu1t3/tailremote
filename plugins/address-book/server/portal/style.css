@@ -169,7 +169,8 @@ dialog form,.detail {display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
   #results.list {gap:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
   .list article {border:0;border-bottom:1px solid var(--line);border-radius:0;padding:13px 15px 6px}
   .list article:last-child {border-bottom:0}
-  .list .machine,.list article .labels {display:none}
+  .list .machine,.list article .labels:empty {display:none}
+  .list article .labels {margin:6px 0}
   .list footer {border:0;padding-top:0}
 }
 .labels .online {background:#e2f6ec;color:#08633e}

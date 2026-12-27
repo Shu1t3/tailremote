@@ -23,8 +23,8 @@ func checkBook(origin: String, id: String) async throws -> String {
     let snapshot = try await client.refresh(DirectorySnapshot(), session: session)
     precondition(snapshot.entries.count == 1)
     let device = snapshot.entries.values.first!
-    precondition(snapshot.destination(device)?.host == "mac.example.ts.net")
-    try await client.add(name: "Студия", url: URL(string: "https://studio.example.ts.net:7443")!, cookie: session.cookie)
+    precondition(snapshot.destination(device) == nil)
+    try await client.add(name: "Студия", url: URL(string: "http://192.168.10.2:7444")!, cookie: session.cookie)
     var next = try await client.refresh(snapshot, session: session)
     precondition(next.entries.count == 2 && next.cursor! > snapshot.cursor!)
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

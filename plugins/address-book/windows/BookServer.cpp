@@ -66,7 +66,7 @@ struct Connection {
 // Grant expiry and revocation run independently in the DLL, including while
 // a screen switch blocks the consumer.
 void pump(TRBookRemoteFn run, HostState& state, const std::vector<Display>& outputs,
-          std::atomic_bool& quitting, std::stop_token stop) {
+          std::atomic_bool& quitting, std::stop_token stop, std::atomic_bool& sessionActive) {
     std::unique_ptr<Connection> stream;
     auto event = std::make_unique<TRBookEvent>();
     auto nextCheck = GetTickCount64();
@@ -79,6 +79,7 @@ void pump(TRBookRemoteFn run, HostState& state, const std::vector<Display>& outp
         if (kind < 0) break;
         if (stream && !stream->active()) stream.reset();
         if (kind == TRB_OFFER && !stream) {
+            sessionActive = true;
             stream = std::make_unique<Connection>();
             stream->call = run;
             stream->id = e.id;
@@ -96,6 +97,7 @@ void pump(TRBookRemoteFn run, HostState& state, const std::vector<Display>& outp
                 stream.reset();
             }
         }
+        sessionActive = bool(stream);
         const auto now = GetTickCount64();
         if (now >= refreshKey) {
             settings::refreshLocalKeyAcl({}, true);
@@ -121,6 +123,7 @@ void pump(TRBookRemoteFn run, HostState& state, const std::vector<Display>& outp
     }
     run(TR_BOOK_ABI, TRB_STOP, 0, nullptr, 0, 0, 0);
     stream.reset();
+    sessionActive = false;
     SetThreadExecutionState(ES_CONTINUOUS);
 }
 } // namespace
@@ -129,6 +132,7 @@ bool serveIndependent(HostState& state, std::atomic_bool& quitting, std::string*
     auto run = trbook::remote(trbook::module());
     enum class State { Missing, Waiting, Inactive, Running };
     std::atomic<State> status{run ? State::Waiting : State::Missing};
+    std::atomic_bool sessionActive{false};
     http::Server server;
     if (!server.wsaOk() || !server.bind_to_port("127.0.0.1", state.port)) {
         if (err) *err = "Local status unavailable";
@@ -150,7 +154,7 @@ bool serveIndependent(HostState& state, std::atomic_bool& quitting, std::string*
             std::string message = !run ? "Модуль отсутствует или несовместим" :
                 current == State::Waiting ? "Ожидание дисплея" : "Требуется настройка регистрации и службы SYSTEM";
             if (n > 0 && n <= int(sizeof(buffer))) message.assign(buffer, n);
-            doc.root().set("serverStatus", message).set("remoteUnlock", running);
+            doc.root().set("serverStatus", message).set("remoteUnlock", running).set("sessionActive", sessionActive.load());
             reply(res, doc);
         }
         return http::Server::HandlerResponse::Handled;
@@ -166,7 +170,7 @@ bool serveIndependent(HostState& state, std::atomic_bool& quitting, std::string*
                     if (primary != outputs.end()) std::iter_swap(outputs.begin(), primary);
                     if (run(TR_BOOK_ABI, TRB_OPEN, 0, dir.data(), int(dir.size()), int(outputs.size()), 0) == 1) {
                         status = State::Running;
-                        pump(run, state, outputs, quitting, stop);
+                        pump(run, state, outputs, quitting, stop, sessionActive);
                         break;
                     }
                     status = State::Inactive;

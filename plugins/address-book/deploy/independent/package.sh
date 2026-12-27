@@ -13,20 +13,24 @@ cp ../../server/{*.go,go.mod,go.sum} "$tmp/server/"
 cp -R ../../server/portal/. "$tmp/server/portal/"
 cp ../../../../web/*.{html,css,js,png,svg,webmanifest} "$tmp/server/portal/viewer/"
 cp ../../../../web/i18n/*.json "$tmp/server/portal/viewer/i18n/"
-cp Caddyfile README.md ../transition.md .env.example ../../../../LICENSE "$pkg/"
+cp Caddyfile Caddyfile.npm compose.npm.yaml NPM.md README.md ../transition.md .env.example ../../../../LICENSE "$pkg/"
 mkdir -p "$pkg/licenses/go"
 cp "$(go env GOROOT)/LICENSE" "$pkg/licenses/go/"
 install -m 600 .env.example "$pkg/.env"
 cp turn/*.sh "$pkg/runtime/turn/"
 sed 's|context: ../../../..$|context: ./runtime|; s|dockerfile: plugins/address-book/deploy/independent/runtime/Dockerfile|dockerfile: Dockerfile|' compose.yaml >"$pkg/compose.yaml"
-cat >"$pkg/runtime/Dockerfile" <<'DOCKER'
-FROM scratch AS build
+# Copy each prebuilt file directly into its target. Parallel Bake builds
+# must not depend on a shared intermediate directory populated by COPY.
+sed -n '/^FROM scratch AS setup/,$p' runtime/Dockerfile | sed '
+    /^FROM /a\
 ARG TARGETARCH
-COPY bin/${TARGETARCH}/ /out/
-COPY turn/ /out/turn/
-COPY data/ /out/data/
-DOCKER
-sed -n '/^FROM scratch AS setup/,$p' runtime/Dockerfile >>"$pkg/runtime/Dockerfile"
+    /^COPY --from=build / {
+        s|--from=build ||
+        s|/out/data/|data/|
+        s|/out/turn/|turn/|
+        s|/out/|bin/${TARGETARCH}/|
+    }
+' >"$pkg/runtime/Dockerfile"
 mkdir -m 700 "$pkg/runtime/data"
 touch "$pkg/runtime/data/.keep"
 printf '%s\n' '**' '!bin/*/*' '!turn/*.sh' '!data/.keep' >"$pkg/runtime/.dockerignore"
@@ -39,6 +43,9 @@ for arch in arm64 amd64; do
     done
     (cd "$tmp/server" && go build -mod=readonly -trimpath -o "$dest/server" .)
     (cd ../../server && go build -mod=readonly -trimpath -o "$dest/check" ./cmd/check)
+    for file in init export server check; do
+        test -s "$dest/$file" && test -x "$dest/$file" || { echo "Missing executable: $arch/$file" >&2; exit 1; }
+    done
     (cd ../../server && go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}} {{.Dir}}{{end}}{{end}}' . ./cmd/check) |
         sort -u | while read -r module dir; do
             [[ -d "$pkg/licenses/$module" ]] && continue
@@ -49,7 +56,7 @@ done
 signer=$PWD/../../native
 cd "$tmp"
 file=tailremote-independent.tar.gz
-COPYFILE_DISABLE=1 tar -czf "$file" tailremote-independent
+COPYFILE_DISABLE=1 tar --format=ustar -czf "$file" tailremote-independent
 (cd "$signer" && unset GOOS GOARCH CGO_ENABLED && go run -mod=readonly ./update pilot server-compose "$tmp/$file")
 mv "$file" "$file.pilot.json" "$file.pilot.pub" "$out/"
 cd "$out"

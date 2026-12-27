@@ -1,10 +1,12 @@
-"""Run as UID 0 (test Tailscale proxy) in isolated Linux CI with a disposable HOME and no published ports."""
+"""Exercise server enrollment and explicit LAN in disposable Linux CI as a non-root user."""
 from contextlib import contextmanager
-import base64
+import re
+import fcntl
 import pty
 import select
 import ssl
 import urllib.request
+import urllib.error
 import http.client
 import json
 import os
@@ -16,8 +18,9 @@ import sys
 import tempfile
 import time
 
-authority = "pc.example.ts.net:7443"
-remote = {"Host": authority, "Origin": "https://" + authority, "X-Forwarded-For": "100.64.0.2"}
+token = os.urandom(16).hex()
+authority = "untrusted.invalid:7443"
+remote = {"Host": authority, "Origin": "https://" + authority, "X-Forwarded-For": "192.0.2.2"}
 
 
 @contextmanager
@@ -25,9 +28,9 @@ def host(exe, direct=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    command = [exe, "up", "--no-serve", "--port", str(port), "--web-dir", str(tmp)]
+    command = [exe, "up", "--port", str(port), "--web-dir", str(tmp)]
     if direct:
-        command += ["--direct", "--token", "0123456789abcdef0123456789abcdef"]
+        command += ["--direct", "--token", token]
 
     def request(path, headers=remote, method="GET", cookie=False):
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
@@ -50,28 +53,62 @@ def host(exe, direct=False):
                 break
             except ConnectionRefusedError:
                 time.sleep(0.05)
+        else:
+            raise RuntimeError("Host did not start")
         yield request
     finally:
         proc.terminate()
         proc.wait(timeout=10)
 
 
+def reject_direct(exe):
+    proc = subprocess.run([exe, "up", "--direct", "--token", token], env=env,
+                          capture_output=True, timeout=5)
+    assert proc.returncode == 1 and b"Failed to initialize" in proc.stderr
+
+
+def check_closed(request):
+    assert request("/api/status", {})[0] == 403
+    key = (tmp / "tailremote/local.key").read_text().strip()
+    code, raw = request("/api/status", {"X-TailRemote-Local": key})
+    assert code == 200
+    if marker.exists():
+        assert "direct" not in json.loads(raw)
+        assert request("/", {"X-TailRemote-Local": key})[0] == 403
+        assert request("/api/peers", {"X-TailRemote-Local": key})[0] == 403
+    assert request("/api/status", dict(remote, **{"X-TailRemote-Local": key}))[0] == 403
+    assert request("/")[0] == 403
+    assert request("/api/managed/begin", remote, "POST")[0] == 403
+    assert request("/t/" + token, {})[0] == 403
+
+
+def check_lan(exe):
+    with host(exe, direct=True) as request:
+        with (state / "server.lock").open("r+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("registration possible during LAN session")
+        assert request("/api/status", {})[0] == 401
+        code, _, cookie = request("/t/" + token, {}, cookie=True)
+        assert code == 302 and "HttpOnly" in cookie
+        assert request("/api/status", {"Cookie": cookie.split(";")[0]})[0] == 200
+
+
 def live_check(server, admin):
-    # Exercise hidden terminal input. Never touch the operator's profile.
     tls = ssl.create_default_context(cafile=env["SSL_CERT_FILE"])
     session = {}
 
-    def post(path, body):
-        req = urllib.request.Request(server + "/api/v1/" + path, json.dumps(body).encode(),
-                                     {"Content-Type": "application/json", "Origin": server, **session})
+    def api(path, body=None, method="POST"):
+        req = urllib.request.Request(server + "/api/" + path,
+                                     json.dumps(body).encode() if body is not None else None,
+                                     {"Content-Type": "application/json", "Origin": server, **session}, method=method)
         with urllib.request.urlopen(req, context=tls, timeout=5) as response:
             if "Set-Cookie" in response.headers:
                 session["Cookie"] = response.headers["Set-Cookie"].split(";")[0]
             return json.load(response)
-
-    def approve(link):
-        assert link.startswith(server + "/#access=")
-        post("access-requests/" + link.split("=")[-1], {"pin": "003421"})
 
     def console(*args, prompts=()):
         master, slave = pty.openpty()
@@ -81,19 +118,16 @@ def live_check(server, admin):
                     output = b""
                     for prompt, answer in prompts:
                         while prompt.encode() not in output:
-                            if not select.select([master], [], [], 5)[0]:
+                            if not select.select([master], [], [], 10)[0]:
                                 raise RuntimeError("Missing CLI prompt: " + prompt)
                             output += os.read(master, 4096)
                         # Allow ReadPassword to turn off echo before writing.
                         time.sleep(.05)
-                        os.write(master, answer.encode() + b"\n")
+                        if callable(answer):
+                            answer()
+                        else:
+                            os.write(master, answer.encode() + b"\n")
                         output = b""
-                    if args[-1] == "enable":
-                        while b"/#access=" not in output or not output.endswith(b"\n"):
-                            if not select.select([master], [], [], 5)[0]:
-                                raise RuntimeError("Missing approval link")
-                            output += os.read(master, 4096)
-                        approve(output.decode().splitlines()[-1])
                     assert proc.wait(timeout=10) == 0
                 finally:
                     if proc.poll() is None:
@@ -102,138 +136,89 @@ def live_check(server, admin):
             os.close(slave)
             os.close(master)
 
-    origin = remote["Origin"]
-    console("-host", origin, "-server", server, "-name", "Linux test", "register",
-            prompts=[("сервера:", "001234"), ("для отмены):", "003421"), ("Повторите PIN:", "003421")])
-    post("auth", {"secret": "001234"})
-    console("-host", origin, "enable")
-    assert marker.is_file()
+    api("v1/auth", {"secret": "001234"})
+    invitation = api("v2/invitations")["token"]
+    assert re.fullmatch("tr1_[A-Za-z0-9_-]{43}", invitation)
+    console("-name", "Linux test", "register",
+            prompts=[("ссылка из портала:", server + "/#enroll=" + invitation),
+                     ("для отмены):", "003421"), ("Повторите PIN:", "003421")])
+    assert marker.read_text() == "server-v2"
+    assert invitation not in (state / "server-v2").read_text()
+    reject_direct(exe)
+    devices = api("v2/devices", method="GET")["devices"]
+    assert len(devices) == 1
+    device = devices[0]
+    assert device["platform"] == "linux" and device["pinSet"] and device["mode"] == "server"
+    public_id = device["publicId"]
+
+    def approve():
+        path = "v2/access-requests"
+        for _ in range(50):
+            try:
+                grant = api(path, {"publicId": public_id, "signalingVersion": 1, "policy": "auto",
+                                   "probe": True, "commands": ["status", "start", "offer", "answer", "end"]})
+                break
+            except urllib.error.HTTPError as error:
+                if json.load(error)["code"] != "host_offline":
+                    raise
+                time.sleep(.1)
+        else:
+            raise RuntimeError("Host did not connect for the PIN probe")
+        approved = api(path + "/" + grant["id"], {"pin": "003421", "tabKey": grant["tabKey"]})
+        assert approved["probe"] and not approved.get("ticket")
+
+    console("enable", prompts=[(server + "/#probe=" + public_id, approve), ("введите ДА:", "ДА")])
+    reject_direct(exe)
     with host(exe) as request:
-        assert request("/api/status")[0] == 403
-        status, body, cookie = request("/api/managed/begin", remote, "POST", True)
-        assert status == 200 and "HttpOnly" in cookie and "Secure" in cookie
-        browser = dict(remote, Cookie=cookie.split(";")[0])
-        assert not json.loads(request("/api/managed/poll", browser, "POST")[1])["approved"]
-        approve(json.loads(body)["portal"])
-        assert json.loads(request("/api/managed/poll", browser, "POST")[1])["approved"]
-        assert request("/api/status")[0] == 403
-        status, body = request("/api/status", browser)
-        assert status == 200 and "direct" not in json.loads(body)
-        assert b"/api/managed/current" in request("/", browser)[1]
-        assert request("/api/files/download", browser)[0] == 403
+        check_closed(request)
+        for _ in range(100):
+            if api("v2/devices/" + public_id, method="GET")["state"] == "online":
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError("Host did not reach online via WSS")
     console("disable")
-    assert not marker.exists() and not (state / "device.json").exists()
-    print("Linux CLI, TLS server, portal approval and live host OK")
+    assert not marker.exists() and not (state / "server-v2").exists()
+    assert api("v2/devices/" + public_id, method="GET")["revoked"]
+    check_lan(exe)
+    print("Linux CLI invitation, PIN, WSS, managed isolation, revocation and explicit LAN OK")
 
 
 if len(sys.argv) != 3:
     raise SystemExit("usage: boundary.py <without-module/tailremote> <with-module/tailremote>")
+if os.geteuid() == 0 or shutil.which("tailscale") or not Path("/.dockerenv").exists():
+    raise SystemExit("Run in a disposable Docker container without Tailscale as a non-root user")
 
-@contextmanager
-def mock_tailscale():
-    # Upstream accepts only root-owned Tailscale binaries in trusted directories.
-    if os.getuid() != 0 or not Path("/.dockerenv").exists():
-        raise SystemExit("Run in a disposable Docker container as root, without Tailscale")
-    ts = Path("/usr/local/bin/tailscale")
-    if any(Path(path).exists() for path in ("/usr/bin/tailscale", "/bin/tailscale")):
-        raise SystemExit("Use a container without Tailscale")
-    with ts.open("x") as stub:
-        stub.write("""#!/bin/sh
-echo '{"BackendState":"Running","Self":{"DNSName":"pc.example.ts.net.","HostName":"pc","TailscaleIPs":["100.64.0.1"]}}'
-""")
-    try:
-        ts.chmod(0o700)
-        yield
-    finally:
-        ts.unlink()
-
-
-with tempfile.TemporaryDirectory() as directory, mock_tailscale():
+with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     env = dict(os.environ, XDG_CONFIG_HOME=directory, XDG_RUNTIME_DIR=directory, HOME=directory, PATH="/usr/bin:/bin")
     env.pop("TAILREMOTE_SETTINGS_PATH", None)
     (tmp / "index.html").write_text("<script>viewer()</script>")
     state = tmp / "tailremote/address-book-host"
     state.mkdir(parents=True, mode=0o700)
-    (state / "device.json").write_text("{}")
     marker = state / "managed"
     exe = tmp / "host-test"
     for binary in sys.argv[1:]:
         shutil.copy(binary, exe)
-        marker.touch()
+        assert "tailscale" not in subprocess.check_output([exe, "--help"], env=env, text=True).lower()
+        marker.write_text("server-v2")
+        reject_direct(exe)
         with host(exe) as request:
-            assert request("/api/status", {})[0] == 403
-            key = (tmp / "tailremote/local.key").read_text().strip()
-            assert request("/api/status", {"X-TailRemote-Local": key})[0] == 200
-            assert request("/api/status", dict(remote, **{"X-TailRemote-Local": key}))[0] == 403
-            assert request("/api/status")[0] == 403
-            assert request("/")[0] == 403
-            assert request("/api/managed/begin", remote, "POST")[0] == 403
-        with host(exe, direct=True) as request:
-            assert request("/t/0123456789abcdef0123456789abcdef", {})[0] == 403
+            check_closed(request)
         marker.unlink()
         with host(exe) as request:
-            assert request("/api/status")[0] == 200
-            assert b"__trInitialStatus" in request("/")[1]
-        print("Linux host lifecycle OK", binary)
+            check_closed(request)
+        check_lan(exe)
+        print("Linux host without module or library fails closed, explicit LAN OK", binary)
 
-    marker.touch()
     real = Path(sys.argv[-1]).with_name("libtrbook.so")
-    if real.is_file():
-        shutil.copy(real, tmp)
-        (state / "device.json").write_text(json.dumps({
-            "ID": "test", "Server": "https://127.0.0.1:1", "Platform": "linux",
-            "Seed": base64.b64encode(os.urandom(32)).decode(),
-        }))
-        with host(exe) as request:
-            for _ in range(20):
-                code, page = request("/")
-                if code == 200:
-                    break
-                time.sleep(0.05)
-            assert code == 200 and b"/api/managed/" in page and b"__trInitialStatus" not in page
-            assert request("/api/status")[0] == 403
-            assert request("/api/managed/begin", remote, "POST")[0] == 403
-            print("Real Linux library unavailable-server behavior OK")
-
-        if os.getenv("TRBOOK_TEST_URL"):
-            marker.unlink()
-            (state / "device.json").unlink()
-            live_check(os.environ["TRBOOK_TEST_URL"], real.with_name("trbook-admin"))
-            marker.touch()
-            (state / "device.json").write_text("{}")
-
-    subprocess.run(["cc", "-shared", "-fPIC", "-o", tmp / "libtrbook.so", "-xc", "-"], check=True,
-                   text=True, input=r'''
-#include <stdlib.h>
-#include <string.h>
-void TRBookFree(char *p) { free(p); }
-char *TRBook(const char *op,const char *dir,const char *a,const char *b,const char *c,const char *d) {
-    if (!strcmp(op,"host")) return strdup("OK");
-    if (!strcmp(op,"expired")) return strdup("");
-    if (!strcmp(op,"page")) return strdup("Login");
-    if (!strcmp(op,"begin")) return strdup("__Host-cookie=test\n{}");
-    if (!strcmp(op,"poll")) return strdup("{\"approved\":true}");
-    if (!strcmp(op,"allow") && !strcmp(b,"__Host-cookie=test") &&
-        (!strcmp(d,"/") || !strcmp(d,"/api/status"))) return strdup("OK");
-    if (!strcmp(op,"script")) return strdup("<script>expiry()</script>");
-    if (!strcmp(op,"status")) return strdup("{\"safe\":true}");
-    return strdup("!denied");
-}
-''')
+    shutil.copy(real, tmp)
+    marker.write_text("server-v2")
+    (state / "server-v2").write_text("{}")
     with host(exe) as request:
-        for _ in range(20):
-            if request("/") == (200, b"Login"):
-                break
-            time.sleep(0.05)
-        else:
-            raise AssertionError("Login page unavailable")
-        assert request("/api/managed/begin", dict(remote, Origin="https://other.invalid"), "POST")[0] == 403
-        assert request("/api/managed/begin", remote, "POST")[0] == 200
-        browser = dict(remote, Cookie="__Host-cookie=test")
-        assert request("/api/managed/poll", browser, "POST")[0] == 200
-        assert request("/", browser)[1] == b"<script>expiry()</script><script>viewer()</script>"
-        assert request("/api/status", browser) == (200, b'{"safe":true}')
-        assert request("/api/files/download", browser)[0] == 403
-        assert request("/api/wake", browser, "POST")[0] == 403
-        print("Linux HTTP adapter OK")
+        check_closed(request)
+    reject_direct(exe)
+    (state / "server-v2").unlink()
+    marker.unlink()
+    if os.getenv("TRBOOK_TEST_URL"):
+        live_check(os.environ["TRBOOK_TEST_URL"], real.with_name("trbook-admin"))

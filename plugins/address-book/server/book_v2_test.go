@@ -61,3 +61,43 @@ func TestBookV2Projection(t *testing.T) {
 		}
 	}
 }
+
+func TestServerCardMetadata(t *testing.T) {
+	f := newDeviceFixture(t)
+	d := f.postV2("", f.serverRegistration(), 201, "")
+	c := bookClient{t, f.a, f.cookie}
+	folder := c.write(201, "POST", "folders", `{"name":"HQ"}`, 0, "")
+	snapshotPage := func() entry {
+		w := call(t, f.a, 200, "GET", "/api/v2/snapshot", "", "", f.cookie)
+		var got snapshot
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Entries) != 1 {
+			t.Fatalf("invalid snapshot: %s", w.Body)
+		}
+		return got.Entries[0]
+	}
+	card := snapshotPage()
+	path := "/api/v2/entries/" + card.ID
+	body := fmt.Sprintf(`{"name":"Studio","tags":[" edit "],"note":"test","folderId":%q}`, folder.ID)
+	call(t, f.a, 401, "PUT", path, testOrigin, body, nil)
+	c.writeAPI(428, "PUT", path, body, 0, "")
+	for _, field := range []string{`"publicId":"000000000001"`, `"deviceId":"fake"`, `"host":"host.local"`, `"port":1234`, `"scheme":"https"`} {
+		c.writeAPI(400, "PUT", path, "{"+field+","+body[1:], 1, "")
+	}
+	c.writeAPI(200, "PUT", path, body, 1, "")
+	c.writeAPI(412, "PUT", path, body, 1, "")
+	c.writeAPI(405, "DELETE", path, "", 2, "")
+	now := snapshotPage()
+	if now.DeviceID != d.ID || now.PublicID != d.PublicID || now.Name != "Studio" || now.FolderID != folder.ID || now.Note != "test" || !slices.Equal(now.Tags, []string{"edit"}) || now.Host != "" {
+		t.Fatal(now)
+	}
+	c.write(409, "DELETE", "folders/"+folder.ID+"?moveTo=", "", 1, "")
+	c.writeAPI(204, "DELETE", "/api/v2/folders/"+folder.ID+"?moveTo=", "", 1, "")
+	if now = snapshotPage(); now.FolderID != "" || now.PublicID != d.PublicID || now.Version != 3 {
+		t.Fatal(now)
+	}
+	if len(c.page("snapshot").Entries) != 0 {
+		t.Fatal("server entry leaked into v1")
+	}
+	manual := c.write(201, "POST", "entries", entryBody("manual", "", "example.org"), 0, "")
+	c.writeAPI(404, "PUT", "/api/v2/entries/"+manual.ID, `{"name":"oops"}`, 1, "")
+}

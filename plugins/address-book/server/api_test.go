@@ -26,7 +26,7 @@ func startTest(t *testing.T, path, secret string) *api {
 	if err = migrate(t.Context(), db, secret, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	return &api{db: db, secret: digest(secret), origin: testOrigin, now: time.Now}
+	return &api{legacyFixture: true, db: db, secret: digest(secret), origin: testOrigin, now: time.Now}
 }
 
 func call(t *testing.T, a *api, status int, method, path, origin, body string, c *http.Cookie) *httptest.ResponseRecorder {

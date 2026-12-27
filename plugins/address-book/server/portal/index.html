@@ -55,6 +55,7 @@
     <aside id="sidebar">
       <div class="brand"><img src="/icon.svg" width="34" alt="">TailRemote</div>
       <a class="primary" id="byId" href="/viewer/" hidden>Подключиться по ID</a>
+      <button id="invite" hidden>Пригласить компьютер</button>
       <nav aria-label="Разделы" id="sections"></nav>
       <div class="subhead">Папки<button id="newFolder" class="icon" aria-label="Новая папка"></button></div>
       <nav aria-label="Папки" id="tree"></nav>
@@ -77,7 +78,7 @@
           <button id="newEntry" class="primary"></button>
         </div>
         <div class="tools">
-          <div class="field" id="searchBox"><input id="query" type="search" aria-label="Поиск" placeholder="Имя, адрес или тег"></div>
+          <div class="field" id="searchBox"><input id="query" type="search" aria-label="Поиск" placeholder="Имя, ID, адрес или тег"></div>
           <div class="switch">
             <button id="grid" class="icon" aria-label="Карточки"></button>
             <button id="list" class="icon" aria-label="Список"></button>

@@ -18,6 +18,7 @@ export class Book {
   entries = new Map();
   devices = new Map();
   cursor = null;
+  serverMode = null;
   online = false;
   updated = 0;
   expires = 0;
@@ -36,15 +37,16 @@ export class Book {
     this.entries.clear();
     this.devices.clear();
     this.cursor = null;
+    this.serverMode = null;
     this.online = false;
     this.updated = this.expires = 0;
     local.save('snapshot', null);
     this.signedOut(message);
   }
 
-  async request(path, method = 'GET', body, headers = {}) {
+  async request(path, method = 'GET', body, headers = {}, version = 1) {
     const generation = this.generation;
-    const response = await fetch('/api/v1/' + path, {
+    const response = await fetch('/api/v' + version + '/' + path, {
       method, cache: 'no-store', signal: AbortSignal.timeout(10000),
       headers: body ? {...headers, 'Content-Type': 'application/json'} : headers,
       body: body && JSON.stringify(body)
@@ -58,7 +60,7 @@ export class Book {
     if (path === 'auth' || (path === 'sessions/current' && method === 'GET')) {
       this.expires = data.expiresAt * 1000;
     }
-    if (response.headers.has('X-Book-Cache-Seconds')) {
+    if (version === 1 && response.headers.has('X-Book-Cache-Seconds')) {
       this.cacheSeconds = Number(response.headers.get('X-Book-Cache-Seconds')) || 0;
       if (!this.cacheSeconds) local.save('snapshot', null);
     }
@@ -79,7 +81,8 @@ export class Book {
       this.cacheSeconds = 86400;
       this.updated = cached.updated;
       this.expires = cached.expires;
-      this.devices = new Map((cached.devices ?? []).map(d => [d.id, d]));
+      this.legacy = false;
+      this.devices.clear();
       this.apply(cached);
       this.changed();
       return;
@@ -89,7 +92,10 @@ export class Book {
 
   apply(page) {
     for (const folder of page.folders) this.folders.set(folder.id, folder);
-    for (const entry of page.entries) this.entries.set(entry.id, entry);
+    for (const entry of page.entries) {
+      if (entry.deviceId && !entry.publicId && !this.legacy) this.entries.delete(entry.id);
+      else this.entries.set(entry.id, entry);
+    }
     for (const id of page.deletedFolders ?? []) this.folders.delete(id);
     for (const id of page.deletedEntries ?? []) this.entries.delete(id);
     this.cursor = page.cursor;
@@ -113,23 +119,41 @@ export class Book {
         // not expose a half-updated folder tree.
         const pages = [];
         const reset = this.cursor === null || full;
+        let mode = this.serverMode;
+        let legacy = this.legacy;
         if (reset) {
-          pages.push(await this.request('snapshot'));
+          const capabilities = await this.request('capabilities').catch(error => {
+            if (error.status === 404) return {};
+            throw error;
+          });
+          mode = capabilities.serverMode;
+          legacy = capabilities.managedAccess === 1;
+        }
+        const read = path => this.request(path, 'GET', undefined, {}, mode?.apiVersion === 2 ? 2 : 1);
+        if (reset) {
+          pages.push(await read('snapshot'));
         } else {
           let cursor = this.cursor;
           do {
-            const page = await this.request('changes?after=' + cursor);
+            const page = await read('changes?after=' + cursor);
             pages.push(page);
             cursor = page.cursor;
           } while (pages.at(-1).more);
         }
         // Heartbeats can change without advancing the address-book cursor.
         // An older server may only support manual bookmarks.
-        const {devices} = await this.request('devices').catch(error => {
+        const {devices} = legacy ? await this.request('devices').catch(error => {
           if (error.status === 404) return {devices: []};
           throw error;
-        });
+        }) : {devices: []};
+        if (mode?.apiVersion === 2) {
+          // Keep the address and heartbeat fields of legacy registrations.
+          const current = await read('devices');
+          devices.push(...current.devices.filter(d => d.mode === 'server'));
+        }
         if (generation !== this.generation) return;
+        this.serverMode = mode;
+        this.legacy = legacy;
         const registryChanged = JSON.stringify([...this.devices.values()]) !== JSON.stringify(devices);
         this.devices = new Map(devices.map(d => [d.id, d]));
         if (reset) {
@@ -142,7 +166,10 @@ export class Book {
         if (this.cacheSeconds && (registryChanged || !wasOnline || previous !== this.cursor)) {
           const saved = local.save('snapshot', {
             updated: this.updated, expires: Math.min(this.expires, this.updated + this.cacheSeconds * 1000),
-            cursor: this.cursor, devices, folders: [...this.folders.values()], entries: [...this.entries.values()]
+            cursor: this.cursor, folders: [...this.folders.values()],
+            // The v2 policy forbids offline copies of server registrations.
+            devices: devices.filter(d => d.mode !== 'server'),
+            entries: [...this.entries.values()].filter(e => !e.publicId)
           });
           if (!saved) local.save('snapshot', null);
         }
@@ -159,6 +186,8 @@ export class Book {
         if (!this.cacheSeconds || this.cursor === null) {
           return this.clear('Не удалось загрузить книгу. Повторите вход.');
         }
+        for (const [id, d] of this.devices) if (d.mode === 'server') this.devices.delete(id);
+        for (const [id, e] of this.entries) if (e.publicId) this.entries.delete(id);
         this.online = false;
         this.changed();
       }

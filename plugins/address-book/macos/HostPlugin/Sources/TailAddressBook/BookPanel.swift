@@ -71,7 +71,7 @@ private struct BookContents: View {
                 Text("Адресная книга").font(.headline)
                 Text("Войдите на сервер для просмотра общей книги.").foregroundStyle(.secondary)
                 Group {
-                    TextField("https://book.example.ts.net", text: $model.server)
+                    TextField("https://book.example.org", text: $model.server)
                     SecureField("Пароль или PIN сервера", text: $model.secret).onSubmit(login)
                     HStack {
                         Toggle("Сохранять копию на этом Mac", isOn: $model.cacheEnabled)

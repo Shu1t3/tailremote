@@ -27,7 +27,7 @@ BEGIN
     LTEXT "Для подключения по ID войдите в книгу и нажмите «Портал и вход по ID». В браузере выберите «Подключиться по ID». Для просмотра по ID используется отдельный вход через браузер.", BOOK_GUIDE, 10, 236, 390, 40, SS_NOPREFIX
     GROUPBOX "Этот компьютер", -1, 10, 280, 390, 40
     LTEXT "", BOOK_HOST_STATE, 18, 293, 240, 24, SS_NOPREFIX
-    PUSHBUTTON "Сервер без Tailscale…", BOOK_ADMIN, 265, 293, 127, 18
+    PUSHBUTTON "Настроить сервер…", BOOK_ADMIN, 265, 293, 127, 18
 END
 
 // Read by trbook-admin.exe in resource-only mode. Keep IDs in sync with gui_windows.go.

@@ -188,9 +188,9 @@ func manageService(dir string) error {
 		case "upgrade_server":
 			err = errors.New("Обновите сервер до версии с поддержкой входа по ID.")
 		case "invalid_address":
-			err = errors.New("Укажите адрес HTTPS без пути, имя компьютера и пароль.")
+			err = errors.New("Проверьте ссылку из портала и имя компьютера.")
 		case "unauthorized":
-			err = errors.New("Проверьте пароль сервера или текущий PIN.")
+			err = errors.New("Проверьте срок действия ссылки или текущий PIN.")
 		case "rate_limited":
 			err = errors.New("Повторите вход через минуту.")
 		case "unavailable":
@@ -202,13 +202,21 @@ func manageService(dir string) error {
 		}
 		return fmt.Errorf("Служба остановлена. %w", err)
 	}
-	if !confirmAction("Запустить службу с сохранёнными настройками? Затем снова откройте панель TailRemote.") {
-		return nil
+	if info, e := book.ServerState(dir); e != nil || !info.Active {
+		if !confirmAction("Запустить службу с сохранёнными настройками?") {
+			return nil
+		}
 	}
 	if err = service.Start(); err != nil {
 		return err
 	}
-	return waitService(service, svc.Running)
+	if err = waitService(service, svc.Running); err != nil {
+		return err
+	}
+	if info, e := book.ServerState(dir); e == nil && info.Active {
+		promptBox("Служба запущена. ID компьютера: "+info.PublicID, windows.MB_ICONINFORMATION)
+	}
+	return nil
 }
 
 func waitService(s *mgr.Service, want svc.State) error {
@@ -255,8 +263,8 @@ func configureServer(dir string, resources windows.Handle) error {
 	}
 	if info.PublicID == "" {
 		host, _ := os.Hostname()
-		f := form{title: "Добавление этого компьютера в адресную книгу. Введите адрес вида https://book.example.org", action: "Добавить",
-			fields: [3]string{"Адрес сервера", "Имя компьютера", "Пароль сервера"}, values: [3]string{info.Server, host, ""}, canDisable: info.Server != ""}
+		f := form{title: "Вставьте одноразовую ссылку из портала. После добавления назначьте PIN для подключения.", action: "Добавить",
+			fields: [3]string{"Ссылка из портала", "Имя компьютера", ""}, values: [3]string{"", host, ""}, canDisable: info.Server != ""}
 		answer, e := f.ask(resources)
 		if e != nil {
 			return e
@@ -267,7 +275,14 @@ func configureServer(dir string, resources windows.Handle) error {
 		if answer != okButton {
 			return errors.New("Регистрация отменена.")
 		}
-		info, err = book.RegisterServer(dir, f.values[0], f.values[1], f.values[2])
+		origin, token, e := invitation(f.values[0])
+		if e != nil {
+			return e
+		}
+		if !confirmAction("Зарегистрировать " + f.values[1] + " на сервере " + origin + "?") {
+			return errors.New("Регистрация отменена.")
+		}
+		info, err = book.RegisterServer(dir, origin, f.values[1], token)
 		f.values = [3]string{}
 		if err != nil {
 			return err
@@ -336,7 +351,7 @@ func configureServer(dir string, resources windows.Handle) error {
 	}
 }
 func disableServer(dir string) error {
-	if !confirmAction("Отозвать регистрацию и удалить локальный ключ? При следующем запуске вернутся настройки Tailscale и LAN.") {
+	if !confirmAction("Отозвать регистрацию и удалить локальный ключ? При следующем запуске будут действовать сохранённые настройки LAN.") {
 		return nil
 	}
 	err := book.DisableServer(dir, false)

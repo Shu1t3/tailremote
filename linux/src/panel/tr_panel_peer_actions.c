@@ -94,7 +94,7 @@ typedef struct {
     char peer_query[256];
     tr_lan_iface_t wol_lans[TR_WOL_MAX_PEER_LANS];
     size_t wol_lan_count;
-    tr_wol_online_peer_t online_peers[TR_TS_MAX_PEERS];
+    tr_wol_online_peer_t online_peers[TR_MAX_PEERS];
     size_t online_peer_count;
 } tr_wake_job_t;
 
@@ -273,7 +273,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
         if (job->wol_lan_count > 0) {
             memcpy(job->wol_lans, peer->wol_lans, job->wol_lan_count * sizeof(peer->wol_lans[0]));
         }
-        for (size_t oi = 0; oi < p->state.peer_count && job->online_peer_count < TR_TS_MAX_PEERS; ++oi) {
+        for (size_t oi = 0; oi < p->state.peer_count && job->online_peer_count < TR_MAX_PEERS; ++oi) {
             const tr_panel_peer_t *op = &p->state.peers[oi];
             if (!op->online || !op->dns[0] || op->wol_lan_count == 0) continue;
             tr_wol_online_peer_t *dst = &job->online_peers[job->online_peer_count++];

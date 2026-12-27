@@ -4,7 +4,7 @@
 #include "media/DesktopSync.h"
 #include "Firewall.h"
 #include "SettingsStore.h"
-#include "Tailnet.h"
+#include "Preferences.h"
 #include "ProtectedFs.h"
 #include "WinFs.h"
 #include <objbase.h>
@@ -222,7 +222,7 @@ VOID WINAPI serviceMain(DWORD, LPWSTR*) {
     }
 
     reportStatus(SERVICE_RUNNING);
-    if (!host_detail::independentHost()) ensureFirewallRules(fs::join(executableDirectory(), L"TailRemote.exe"));
+    if (!host_detail::independentHost() && !host_detail::managedHost()) ensureFirewallRules(fs::join(executableDirectory(), L"TailRemote.exe"));
     WinHandle sasEvt{ensureSoftwareSasPolicy() ? createSystemOnlyEvent(kSasEventName) : nullptr};
 
     HANDLE child = nullptr;
@@ -446,7 +446,7 @@ int installService() {
         return static_cast<int>(packSetupError(SetupStage::ServiceConfig, ERROR_ACCESS_DENIED));
     }
     stopUserHost();
-    if (!host_detail::independentHost()) ensureFirewallRules(exePath);
+    if (!host_detail::independentHost() && !host_detail::managedHost()) ensureFirewallRules(exePath);
     std::wstring binPath = L"\"" + exePath + L"\" --service";
 
     struct WinScmOps {

@@ -1,4 +1,4 @@
-name: Release
+name: Upstream release (upstream only)
 
 on:
   workflow_dispatch:
@@ -41,6 +41,7 @@ env:
 
 jobs:
   meta:
+    if: github.repository == 'LewisOrton/tailremote'
     runs-on: ubuntu-latest
     permissions: {}
     outputs:

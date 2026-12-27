@@ -29,6 +29,17 @@ func matchBookRoute(path string) (bookRoute, string) {
 	if path == "/api/v2/snapshot" || path == "/api/v2/changes" {
 		return bookRoute{kind: strings.TrimPrefix(path, "/api/v2/"), v2: true}, "GET"
 	}
+	if pathV2, ok := strings.CutPrefix(path, "/api/v2/"); ok {
+		kind, id, found := strings.Cut(pathV2, "/")
+		if found && id != "" && !strings.Contains(id, "/") {
+			switch kind {
+			case "entries":
+				return bookRoute{kind: kind, id: id, v2: true}, "PUT"
+			case "folders":
+				return bookRoute{kind: kind, id: id, v2: true}, "DELETE"
+			}
+		}
+	}
 	resource, ok := strings.CutPrefix(path, "/api/v1/")
 	if !ok {
 		return bookRoute{}, ""
@@ -68,7 +79,7 @@ func (a *api) handleBook(w http.ResponseWriter, r *http.Request, route bookRoute
 	}
 	var input bookItem
 	if r.Method == "POST" || r.Method == "PUT" {
-		input, err = decodeBookItem(w, r, route.kind)
+		input, err = decodeBookItem(w, r, route)
 		if err != nil {
 			reportBookError(w, err)
 			return
@@ -146,11 +157,11 @@ func reportBookError(w http.ResponseWriter, err error) {
 	}
 }
 
-func loadItem(ctx context.Context, tx *sql.Tx, kind, id string) (bookItem, error) {
+func loadItem(ctx context.Context, tx *sql.Tx, kind, id string, serverEntry bool) (bookItem, error) {
 	var item bookItem
-	// This lookup serves all v1 item routes, including idempotent retries.
+	// Keep server entries separate from every v1 route, including idempotent retries.
 	err := tx.QueryRowContext(ctx, `SELECT id,version,name,coalesce(parent,''),details FROM book_items
- WHERE kind=? AND id=? AND CASE WHEN kind='entries' THEN json_type(details,'$.publicId') IS NULL ELSE 1 END`, kind, id).Scan(&item.ID, &item.Version, &item.name, &item.parent, &item.details)
+ WHERE kind=? AND id=? AND CASE WHEN kind='entries' THEN json_type(details,'$.publicId') IS NOT NULL ELSE 0 END=?`, kind, id, serverEntry).Scan(&item.ID, &item.Version, &item.name, &item.parent, &item.details)
 	return item, err
 }
 
@@ -176,7 +187,7 @@ func (route bookRoute) perform(r *http.Request, tx *sql.Tx, input bookItem, sid 
 				if !bytes.Equal(saved, hash) {
 					return 0, input, problem(409, "idempotency_conflict")
 				}
-				item, err := loadItem(ctx, tx, route.kind, existing)
+				item, err := loadItem(ctx, tx, route.kind, existing, false)
 				return status, item, err
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
@@ -184,7 +195,7 @@ func (route bookRoute) perform(r *http.Request, tx *sql.Tx, input bookItem, sid 
 			}
 		}
 	} else {
-		old, err := loadItem(ctx, tx, route.kind, route.id)
+		old, err := loadItem(ctx, tx, route.kind, route.id, route.v2 && route.kind == "entries")
 		if err != nil || r.Method == "GET" {
 			return status, old, err
 		}
@@ -200,7 +211,7 @@ func (route bookRoute) perform(r *http.Request, tx *sql.Tx, input bookItem, sid 
 	}
 	if r.Method == "DELETE" {
 		status = 204
-		err = deleteItem(ctx, tx, route.id, q.Has("moveTo"), q.Get("moveTo"))
+		err = deleteItem(ctx, tx, route.id, q.Has("moveTo"), q.Get("moveTo"), route.v2)
 	} else {
 		if route.kind == "entries" {
 			if err = checkDeviceLink(ctx, tx, &input, previous); err != nil {
@@ -253,7 +264,7 @@ func validText(s string, limit int) bool {
 	return s != "" && utf8.RuneCountInString(s) <= limit && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-func decodeBookItem(w http.ResponseWriter, r *http.Request, kind string) (bookItem, error) {
+func decodeBookItem(w http.ResponseWriter, r *http.Request, route bookRoute) (bookItem, error) {
 	var out bookItem
 	if t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || t != "application/json" {
 		return out, problem(415, "json_required")
@@ -261,7 +272,7 @@ func decodeBookItem(w http.ResponseWriter, r *http.Request, kind string) (bookIt
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768))
 	d.DisallowUnknownFields()
 	invalid := problem(400, "invalid_body")
-	if kind == "folders" {
+	if route.kind == "folders" {
 		var in folderInput
 		if d.Decode(&in) != nil {
 			return out, invalid
@@ -277,7 +288,11 @@ func decodeBookItem(w http.ResponseWriter, r *http.Request, kind string) (bookIt
 			return out, invalid
 		}
 		out.name, out.parent = strings.TrimSpace(in.Name), in.FolderID
-		if !validHost(in.Host) || in.Scheme != "https" && in.Scheme != "http" || in.Port < 1 || in.Port > 65535 {
+		if route.v2 {
+			if in.DeviceID != "" || in.Host != "" || in.Port != 0 || in.Scheme != "" {
+				return out, problem(400, "invalid_body")
+			}
+		} else if !validHost(in.Host) || in.Scheme != "https" && in.Scheme != "http" || in.Port < 1 || in.Port > 65535 {
 			return out, problem(400, "invalid_address")
 		}
 		if utf8.RuneCountInString(in.Note) > 2000 || len(in.Tags) > 20 {

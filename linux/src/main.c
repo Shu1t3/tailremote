@@ -5,7 +5,7 @@
 #include "tr_omarchy.h"
 #include "panel/tr_panel.h"
 #include "tr_settings.h"
-#include "tr_tailscale.h"
+#include "tr_lan.h"
 #include "util/tr_diag.h"
 #include "util/tr_hypr.h"
 
@@ -70,7 +70,7 @@ static void print_help(void) {
         "  tailremote book             Open the native address book\n"
 #endif
         "  tailremote up [options]     Start the TailRemote host server\n"
-        "  tailremote status           Show Tailscale, display, encoder, and Omarchy status\n"
+        "  tailremote status           Show Server, display, encoder, and Omarchy status\n"
         "  tailremote --version, -v    Print version\n"
         "  tailremote --help, -h       Show this help\n\n"
         "Options for 'panel':\n"
@@ -80,12 +80,10 @@ static void print_help(void) {
         "  --scale <1..4>              Scale factor for --render-preview (default: 2)\n\n"
         "Options for 'up':\n"
         "  --port <N>                  Local HTTP listen port (default: 7442)\n"
-        "  --https-port <N>            Tailscale Serve HTTPS port (default: 7443)\n"
         "  --web-dir <DIR>             Path to web/ static assets\n"
         "  --headless                  Create a headless Hyprland output if no display exists\n"
         "  --direct                    Direct Network mode (0.0.0.0 + session token auth)\n"
         "  --token <TOKEN>             Custom token for --direct mode\n"
-        "  --no-serve                  Do not run 'tailscale serve --bg'\n"
         "  --allow-local               Allow WebRTC offers from 127.0.0.1 (testing)\n",
         TAILREMOTE_VERSION);
 }
@@ -350,6 +348,8 @@ static int cmd_status(int argc, char **argv) {
     }
 
     printf("Status:     Running\n");
+    const char *server = tr_jv_str(tr_jv_get(root, "serverStatus"), "");
+    if (server[0]) printf("Server:     %s\n", server);
 
     const char *url = tr_jv_str(tr_jv_get(root, "url"), "");
     printf("URL:        %s\n", url[0] ? url : "(unavailable)");
@@ -486,13 +486,7 @@ static int cmd_status(int argc, char **argv) {
     print_local_diagnostics();
 
     if (any_relayed) {
-        printf("\nHints:\n");
-        if (relay_regions[0]) {
-            printf("  - Active session is relayed via DERP (%s). Run `tailscale netcheck` and check proxy bypass (Tailscale app, 100.64.0.0/10, fd7a:115c:a1e0::/48), IPv6, or router UPnP/NAT-PMP.\n",
-                   relay_regions);
-        } else {
-            printf("  - Active session is relayed via DERP. Run `tailscale netcheck` and check proxy bypass (Tailscale app, 100.64.0.0/10, fd7a:115c:a1e0::/48), IPv6, or router UPnP/NAT-PMP.\n");
-        }
+        printf("Relay in use: %s\n", relay_regions);
     }
 
     tr_json_free(root);
@@ -503,7 +497,6 @@ static int cmd_up(int argc, char **argv) {
     tr_host_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.port = 7442;
-    cfg.https_port = TR_TS_DEFAULT_HTTPS_PORT;
 
     char default_web[PATH_MAX];
     resolve_default_web_dir(default_web, sizeof(default_web));
@@ -517,13 +510,6 @@ static int cmd_up(int argc, char **argv) {
                 return 1;
             }
             cfg.port = (uint16_t)p;
-        } else if (strcmp(argv[i], "--https-port") == 0 && i + 1 < argc) {
-            int p = atoi(argv[++i]);
-            if (p <= 0 || p > 65535) {
-                fprintf(stderr, "Invalid --https-port value\n");
-                return 1;
-            }
-            cfg.https_port = (uint16_t)p;
         } else if (strcmp(argv[i], "--web-dir") == 0 && i + 1 < argc) {
             cfg.web_dir = argv[++i];
         } else if (strcmp(argv[i], "--headless") == 0) {
@@ -532,8 +518,6 @@ static int cmd_up(int argc, char **argv) {
             cfg.direct_mode = true;
         } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
             cfg.direct_token = argv[++i];
-        } else if (strcmp(argv[i], "--no-serve") == 0) {
-            cfg.no_serve = true;
         } else if (strcmp(argv[i], "--allow-local") == 0) {
             cfg.allow_local_offer = true;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {

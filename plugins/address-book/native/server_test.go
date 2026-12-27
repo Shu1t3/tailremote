@@ -188,7 +188,7 @@ func TestMigrationProtocol(t *testing.T) {
 	server := testOriginURL(t)
 	dir := t.TempDir()
 	e, _ := Tailnet("https://windows.office.ts.net:7443")
-	d, _, err := Register(dir, server, "windows", "Test", "trbook/1", "001234", e)
+	d, _, err := Register(dir, server, nativePlatform(), "Test", "trbook/1", "001234", e)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestHostTransitionStep(t *testing.T) {
 	case "before":
 		e, err := Tailnet("https://work.office.ts.net:7443")
 		must(err)
-		d, _, err := Register(dir, server, "windows", "Work", "trbook/1", "old-test", e)
+		d, _, err := Register(dir, server, nativePlatform(), "Work", "trbook/1", "old-test", e)
 		must(err)
 		must(d.PIN("000012", "000012", ""))
 		must(os.WriteFile(filepath.Join(dir, "managed"), nil, 0600))
@@ -298,5 +298,44 @@ func TestHostTransitionStep(t *testing.T) {
 		must(d.PIN("000014", "000014", "000013"))
 	default:
 		t.Fatal("unknown phase")
+	}
+}
+
+func TestServerModeLock(t *testing.T) {
+	dir := t.TempDir()
+	release, err := AcquireServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err = RegisterServer(dir, "https://book.example.org", "host", "tr1_"+strings.Repeat("x", 43)); err == nil {
+		t.Fatal("registration with live host lock")
+	}
+	if !absent(filepath.Join(dir, markerValue)) || !absent(filepath.Join(dir, "managed")) {
+		t.Fatal("busy host modified")
+	}
+	if err = EnableServer(dir, func(string) { t.Fatal("probe with live host lock") }, func() bool { return true }); err == nil {
+		t.Fatal("activation with live host lock")
+	}
+}
+
+func TestServerFileReplacement(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, markerValue)
+	other := filepath.Join(dir, "other")
+	if err := os.WriteFile(other, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := putServerFile(key, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkServerFile(key); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(other); err != nil || string(data) != "existing" {
+		t.Fatal("unexpected target modification", err)
 	}
 }

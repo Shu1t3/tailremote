@@ -28,4 +28,5 @@ func prepare(dir string) error {
 	return nil
 }
 
-func requireStopped() error { return errors.New("Windows only") }
+// Changes acquire the same exclusive server.lock as the Linux host.
+func requireStopped() error { return nil }

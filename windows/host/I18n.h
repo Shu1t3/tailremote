@@ -30,7 +30,7 @@ enum class Key {
     HintStartingHost,
     HintWaitingHost,
     HintScanOrCopy,
-    HintConnectingTailscale,
+    HintConnectingServer,
     HintConnectDisplay,
     BtnCopyLink,
     BtnCopied,
@@ -104,9 +104,9 @@ enum class Key {
     InstUninstallDone,
     InstCloseBtn,
 
-    // Tailscale HTTPS guide
-    TailscaleHttpsRequired,
-    TailscaleOpenConsole,
+    // Legacy string positions
+    ServerHttpsRequired,
+    ServerOpenConsole,
 
     // AI troubleshooting
     AiCopyBtn,
@@ -137,7 +137,7 @@ enum class Key {
     VddFailedTitle,
     VddFailedBodyFmt, // "Could not set up virtual display: {error}"
     AiDirectFailed,
-    AiTailscaleFailed,
+    AiServerFailed,
 
     Count
 };

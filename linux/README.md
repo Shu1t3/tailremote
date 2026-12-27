@@ -1,21 +1,23 @@
 # Linux host
 
-Native C11 Wayland host with PipeWire audio, Wayland/portal capture and input, hardware HEVC/H.264 encoding (NVENC, VA-API, and x264/OpenH264 software fallback), native Wayland Hub UI, clipboard sync (`wl-clipboard`), sleep inhibit, Wake-on-LAN, and in-app updates.
+Native C11 Wayland host with PipeWire audio, Wayland/portal capture and input, hardware HEVC/H.264 encoding (NVENC, VA-API, and x264/OpenH264 software fallback), native Wayland Hub UI, clipboard sync (`wl-clipboard`), sleep inhibit, Wake-on-LAN.
 
-## Install
+## Install the server-enabled fork
 
-- **Arch Linux / Omarchy (x86_64):**
-  ```sh
-  sudo pacman -U tailremote-*.pkg.tar.zst
-  systemctl --user enable --now tailremote-host.service
-  ```
-- **Ubuntu 24.04+ / Debian (amd64 / arm64):**
-  ```sh
-  sudo apt install ./tailremote*amd64.deb   # or tailremote*arm64.deb
-  systemctl --user enable --now tailremote-host.service
-  ```
+Build as a regular desktop user with Go 1.26, GTK 3 development files and the Wayland build dependencies below. Run these commands from the repository root.
 
-Enable HTTPS Certificates in your [Tailscale Admin Console](https://login.tailscale.com/admin/dns) (or switch TailRemote to **LAN / VPN** mode), then run `tailremote status` or open the Hub UI (`tailremote`) to connect.
+```sh
+cmake -S linux -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DTAILREMOTE_ADDRESS_BOOK=ON
+cmake --build build-linux --parallel
+ctest --test-dir build-linux --output-on-failure
+build-linux/trbook-admin register
+build-linux/trbook-admin enable
+build-linux/tailremote up --web-dir "$PWD/web"
+```
+
+Stop the host before enrollment. Paste the one-time link from the portal into the registration prompt, choose a PIN and verify it in the browser. The service runs as the desktop user. The server mode currently advertises one display. Keep the Go shared library beside the executable. The client does not contact the upstream updater.
+
+For LAN only, use `tailremote up --direct` on an unmanaged machine or enable LAN in the Hub. LAN requires explicit consent after migration. Packages built with the plugin disabled are for LAN compatibility tests.
 
 ## Support Matrix
 

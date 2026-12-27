@@ -2,7 +2,7 @@
 #include "I18n.h"
 #include "SettingsStore.h"
 #include "SmallContainers.h"
-#include "Tailnet.h"
+#include "Preferences.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
@@ -153,14 +153,15 @@ bool constantTimeEqual(std::string_view a, std::string_view b) {
     return diff == 0;
 }
 
-DirectConfig parseDirectConfig(JsonVal root, bool tailscaleInstalled) {
+DirectConfig parseDirectConfig(JsonVal root) {
     DirectConfig cfg;
     auto sub = root["directNetwork"];
     if (!sub.isObject() || !sub["enabled"].isBool()) {
-        cfg.enabled = !tailscaleInstalled;
         return cfg;
     }
-    cfg.enabled = sub.boolean("enabled", false);
+    // Previous releases could persist enabled=true without any user action.
+    // Keep the address and token, but wait for an explicit LAN choice.
+    cfg.enabled = sub.boolean("enabled", false) && sub.boolean("lanOptIn", false);
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
     cfg.token = sub.str("token");
@@ -169,13 +170,13 @@ DirectConfig parseDirectConfig(JsonVal root, bool tailscaleInstalled) {
 
 DirectConfig loadDirectConfig() {
     auto doc = settings::read();
-    return parseDirectConfig(doc.root(), isTailscaleInstalled());
+    return parseDirectConfig(doc.root());
 }
 
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
     return settings::update([&](MutJsonVal root) {
         auto sub = root.addObj("directNetwork");
-        sub.set("enabled", cfg.enabled)
+        sub.set("enabled", cfg.enabled).set("lanOptIn", cfg.enabled)
            .set("port", cfg.port)
            .set("token", cfg.token);
     }, err);
@@ -239,6 +240,7 @@ DirectInterfaceLists enumerateDirectInterfaces(bool collectLinkLocal) {
             if (!insertUnique(seen, ip)) continue;
 
             std::string kind = classifyInterface(ip, friendly, adapter->IfType);
+            if (kind == "VPN") continue;
             DirectInterface entry{friendly.empty() ? ip : friendly, ip, kind + " \xC2\xB7 " + ip};
             if (linkLocal) {
                 const bool physical = isHardware &&

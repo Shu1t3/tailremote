@@ -1,14 +1,33 @@
 openapi: 3.1.0
 info:
   title: Адресная книга TailRemote по ID
-  version: 2.0.0
+  version: 2.1.0
   description: |
     Дополнение к API v1. Вход, выход, capabilities, папки, ручные закладки и аудит используют v1.
     POST в /api/v2/devices подписываются ключом Ed25519 по правилам v1 с полным путём v2 и исходными байтами JSON.
-    Максимальный размер тела 16384 байта. Нужен HTTPS. В URL не передавать реквизиты доступа.
+    Для изменения карточки допустимо 32768 байт, для регистрации 16384 байта. Нужен HTTPS. В URL не передавать реквизиты доступа.
 security:
   - session: []
 paths:
+  /api/v2/invitations:
+    post:
+      operationId: createInvitation
+      summary: Создать одноразовое приглашение для регистрации хоста
+      description: Пустое тело. Приглашение действует до 10 минут, пока активен сеанс создателя и сервер не перезапущен.
+      parameters:
+        - { $ref: './openapi.yaml#/components/parameters/Origin' }
+      responses:
+        '201':
+          description: Передайте token как secret при подписанной регистрации v2
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expiresAt]
+                properties:
+                  token: { type: string, pattern: '^tr1_[A-Za-z0-9_-]{43}$', readOnly: true }
+                  expiresAt: { type: integer, format: int64, description: Время Unix в секундах }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
   /api/v2/ws/host:
     get:
       operationId: signalHost
@@ -152,7 +171,7 @@ paths:
                 mode: { const: server }
                 signalingVersion: { const: 1 }
                 publicKey: { type: string, contentEncoding: base64 }
-                secret: { type: string, writeOnly: true }
+                secret: { type: string, writeOnly: true, description: Одноразовое приглашение или пароль сервера для совместимости }
       responses:
         '201': { $ref: '#/components/responses/Device' }
         '200': { $ref: '#/components/responses/Device' }
@@ -218,6 +237,51 @@ paths:
           application/json:
             schema: { type: object, maxProperties: 0 }
       responses: *changed
+  /api/v2/entries/{id}:
+    put:
+      operationId: editServerCard
+      summary: Изменить карточку зарегистрированного компьютера без смены привязки
+      parameters:
+        - { $ref: './openapi.yaml#/components/parameters/ID' }
+        - { $ref: './openapi.yaml#/components/parameters/IfMatch' }
+        - { $ref: './openapi.yaml#/components/parameters/Origin' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                folderId: { type: string, maxLength: 128 }
+                tags: { type: array, maxItems: 20, items: { type: string, maxLength: 32 } }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        '200':
+          description: Сохранённая карточка
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServerEntry' }
+        '412':
+          description: Версия изменилась, актуальная карточка передана в поле current
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
+  /api/v2/folders/{id}:
+    delete:
+      operationId: deleteServerBookFolder
+      summary: Удалить папку с переносом вложенных карточек обоих режимов
+      parameters:
+        - { $ref: './openapi.yaml#/components/parameters/ID' }
+        - { $ref: './openapi.yaml#/components/parameters/IfMatch' }
+        - { $ref: './openapi.yaml#/components/parameters/Origin' }
+        - name: moveTo
+          in: query
+          description: ID целевой папки, пустая строка переносит содержимое в корень
+          schema: { type: string }
+      responses:
+        '204': { description: Папка удалена }
+        default: { $ref: './openapi.yaml#/components/responses/Error' }
   /api/v2/snapshot:
     get:
       operationId: readServerBook

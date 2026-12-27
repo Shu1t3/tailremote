@@ -61,7 +61,9 @@ func (r release) valid() bool {
 	if strings.HasPrefix(r.Target, "linux-") || r.Target == "server-compose" {
 		suffix = ".tar.gz"
 	}
-	return strings.HasSuffix(r.File, suffix)
+	return strings.HasSuffix(r.File, suffix) || r.Channel == updateChannel &&
+		((r.Target == "windows-amd64" && strings.HasSuffix(r.File, ".msi")) ||
+			(r.Target == "darwin-arm64" && strings.HasSuffix(r.File, ".dmg")))
 }
 func number(s string) (int64, error) {
 	v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
@@ -182,7 +184,11 @@ func check(client *http.Client, raw, keyPath, state, target string, install func
 	if err = os.Mkdir(lock, 0700); err != nil {
 		return fmt.Errorf("lock update: %w", err)
 	}
-	defer os.RemoveAll(lock)
+	defer func() {
+		if !errors.Is(err, errKeepStage) {
+			os.RemoveAll(lock)
+		}
+	}()
 	path := filepath.Join(state, "sequence")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -193,7 +199,7 @@ func check(client *http.Client, raw, keyPath, state, target string, install func
 		return err
 	}
 	c := *client
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.CheckRedirect = releaseRedirect
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	var b strings.Builder
@@ -313,6 +319,8 @@ func apply(archive, target string) error {
 }
 func run(a []string) error {
 	switch {
+	case len(a) == 1 && a[0] == "github":
+		return githubUpdate()
 	case len(a) == 4 && a[0] == "verify-pilot":
 		return inspectChannel(a[1], a[2], a[3], pilotChannel)
 	case len(a) == 3 && a[0] == "pilot":

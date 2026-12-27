@@ -24,8 +24,6 @@ final class HostController {
         return await self.dropProbe.pasteAt(normX: normX, normY: normY, displayID: displayID)
     }
     var deviceName: String { Host.current().localizedName ?? "Mac" }
-    var access: TSAccess?
-    var peersDiscoverer: (@Sendable ([TSAccess.Node]) async throws -> [[String: Any]])?
     var networkError: String?
     var displayError: String?
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
@@ -217,9 +215,7 @@ final class HostController {
     }
 
     func isSameDeviceRequest(_ req: HostRequest) -> Bool {
-        if req.local { return true }
-        if req.direct { return false }
-        return req.clientIP.map { access?.addresses.contains($0) == true } == true
+        return req.local
     }
 
     func handle(_ req: HostRequest) async -> HostResponse {
@@ -234,16 +230,8 @@ final class HostController {
                 let sessions = await media.sessionSummaries()
                 response = buildStatusPayload(req, sessions: sessions, system: system)
             case ("GET", "/api/peers"):
-                guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }
-                guard let access, access.online else {
-                    response = [[String: Any]]()
-                    break
-                }
-                if let peersDiscoverer {
-                    response = try await peersDiscoverer(access.peers)
-                } else {
-                    response = try await PeerDiscovery.discoverJSONPayload(nodes: access.peers)
-                }
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
+                response = [[String: Any]]()
             case ("POST", "/api/wake"):
                 response = try await handleWake(req)
             case ("POST", "/api/update/check"):
@@ -302,11 +290,8 @@ final class HostController {
         guard !localLANs.isEmpty else { return [] }
         let cached = WakeOnLAN.loadCachedPeers()
         guard !cached.isEmpty else { return [] }
-        let peersByID = Dictionary(uniqueKeysWithValues: (access?.peers ?? []).map { ($0.ID, $0) })
         return cached.values
             .compactMap { entry -> [String: Any]? in
-                let node = peersByID[entry.id]
-                guard node?.Online != true else { return nil }
                 guard let matched = entry.lan.first(where: {
                     WakeOnLAN.matchesSubnet(interfaces: localLANs, subnet: $0.subnet, ip: $0.ip)
                 }) else { return nil }
@@ -318,9 +303,6 @@ final class HostController {
                     "subnet": matched.subnet
                 ]
                 if let dt = entry.deviceType, !dt.isEmpty { item["deviceType"] = dt }
-                if let rawLastSeen = node?.LastSeen, PeerDiscovery.parseRFC3339(rawLastSeen) != nil {
-                    item["lastSeen"] = rawLastSeen
-                }
                 return item
             }
             .insertionSorted {

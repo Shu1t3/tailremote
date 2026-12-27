@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=TailRemote
-Comment=Zero-client remote desktop over Tailscale
+Comment=Zero-client remote desktop over LAN or server
 Exec=/usr/bin/tailremote panel
 Icon=tailremote
 StartupWMClass=tailremote

@@ -50,6 +50,15 @@ struct DeviceAPI {
         return origin
     }
 
+    static func invitation(_ input: String) throws -> (origin: String, token: String) {
+        let link = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = link.components(separatedBy: "/#enroll=")
+        guard parts.count == 2, !parts[0].contains("\\"),
+              parts[1].range(of: #"^tr1_[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil
+        else { throw DeviceError.rejected("invalid_invitation") }
+        return (try origin(parts[0]), parts[1])
+    }
+
     static func address(_ url: URL?) throws -> [String: Any] {
         guard let url, url.scheme == "https", let host = url.host, host.hasSuffix(".ts.net") else {
             throw DeviceError.invalidHost

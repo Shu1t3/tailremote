@@ -6,7 +6,7 @@ namespace panel_ui {
 namespace {
 
 std::vector<int> visibleInteractiveIds() {
-    std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
+    std::vector<int> ids{TabServer, TabDirect, WinMinBtn, WinCloseBtn, Copy, EnrollHost,
                          TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
 #ifdef TAILREMOTE_ADDRESS_BOOK
     ids.push_back(BookButton);
@@ -32,13 +32,13 @@ int stablePeerRuntimeId(const std::wstring &dns) {
 
 std::wstring automationIdFor(int id) {
     switch (id) {
-    case TabTailscale:  return L"TabTailscale";
+    case TabServer:  return L"TabServer";
     case TabDirect:     return L"TabDirect";
 #ifdef TAILREMOTE_ADDRESS_BOOK
     case BookButton:    return L"AddressBook";
 #endif
     case Copy:          return L"Copy";
-    case TsOpenConsole: return L"TsOpenConsole";
+    case EnrollHost: return L"EnrollHost";
     case TsCopyAiBtn:   return L"TsCopyAiBtn";
     case DirCopyAiBtn:  return L"DirCopyAiBtn";
     case DirToggle:     return L"DirToggle";
@@ -61,8 +61,8 @@ std::wstring automationIdFor(int id) {
 
 std::wstring nameFor(int id) {
     switch (id) {
-    case TabTailscale: return L"Tailscale";
-    case TabDirect:    return L"LAN / VPN";
+    case TabServer: return L"Сервер";
+    case TabDirect:    return L"LAN";
     case WinMinBtn:    return L"Minimize";
     case WinCloseBtn:  return L"Close";
     case DirToggle:    return T(tv::i18n::Key::DirectCardTitle);
@@ -81,7 +81,7 @@ std::wstring nameFor(int id) {
 }
 
 long controlTypeFor(int id) {
-    if (id == TabTailscale || id == TabDirect) return UIA_TabItemControlTypeId;
+    if (id == TabServer || id == TabDirect) return UIA_TabItemControlTypeId;
     if (isToggleId(id)) return UIA_CheckBoxControlTypeId;
     return UIA_ButtonControlTypeId;
 }

@@ -540,22 +540,13 @@ void activate(int id) {
         PostMessageW(window, WM_CLOSE, 0, 0);
         return;
     }
-    case TsOpenConsole: {
-        if (!openUrl(L"https://login.tailscale.com/admin/dns")) {
-            MessageBoxW(window, T(tv::i18n::Key::ErrOpenBrowser).c_str(), T(tv::i18n::Key::AppTitle).c_str(),
-                        MB_ICONWARNING);
-        }
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    case EnrollHost: {
+        extern bool openAdministration(HWND owner);
+        if (openAdministration(window)) PostMessageW(window, WM_CLOSE, 0, 0);
         return;
     }
-    case TsCopyAiBtn: {
-        if (!model.networkError.empty()) {
-            std::wstring st = L"reachable=" + std::wstring(model.reachable ? L"true" : L"false") +
-                              L", directEnabled=" + std::wstring(model.directEnabled ? L"true" : L"false") +
-                              L", directPort=" + std::to_wstring(model.directPort);
-            copyAiPrompt(L"Tailscale host setup", model.networkError, st, 12);
-        }
-        return;
-    }
+#endif
     case DirCopyAiBtn: {
         if (!model.directError.empty()) {
             std::wstring st = L"enabled=" + std::wstring(model.directEnabled ? L"true" : L"false") +
@@ -579,9 +570,9 @@ void activate(int id) {
         }
         return;
     }
-    case TabTailscale:
+    case TabServer:
     case TabDirect: {
-        ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::Tailscale;
+        ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::Server;
         if (shareTab != next) {
             shareTab = next;
             saveShareTab(shareTab);

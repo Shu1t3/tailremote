@@ -4,7 +4,7 @@
 #include "Json.h"
 #include "I18n.h"
 #include "SettingsStore.h"
-#include "Tailnet.h"
+#include "Preferences.h"
 #include "WinFs.h"
 
 namespace tv {
@@ -144,3 +144,14 @@ bool saveSettings(JsonVal settings, std::string* err) {
     return true;
 }
 }
+
+namespace tv {
+std::wstring executableDirectory() {
+    std::wstring path(32768, L'\0');
+    auto n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+    if (!n || n == path.size()) return {};
+    path.resize(n);
+    return fs::parentPath(path);
+}
+
+} // namespace tv

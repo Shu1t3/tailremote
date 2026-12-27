@@ -28,9 +28,10 @@ const modal = $('dialog');
 let section = 'all', layout = local.read('layout', 'grid'), notice;
 const folded = new Set();
 const book = new Book(render, signedOut);
-let viewerChecked = false;
-const address = e => (e.host.includes(':') ? '[' + e.host + ']' : e.host) + ':' + e.port;
-const target = e => e.scheme + '://' + address(e);
+const platform = d => ({macos:'macOS',windows:'Windows',linux:'Linux'})[d?.platform] || d?.platform || '';
+const address = e => e.publicId ? 'ID ' + e.publicId.replace(/(....)(....)(....)/, '$1 $2 $3') :
+  (e.host.includes(':') ? '[' + e.host + ']' : e.host) + ':' + e.port;
+const target = e => e.publicId ? address(e) : e.scheme + '://' + address(e);
 const byName = (a,b) => a.name.localeCompare(b.name, 'ru', {numeric:true});
 const currentFolder = () => book.folders.get(section);
 const busyMessage = 'Сервер недоступен. Повторите попытку.';
@@ -41,7 +42,6 @@ function toast(message) {
   notice = setTimeout(() => $('toast').hidden = true, 3200);
 }
 function signedOut(message) {
-  viewerChecked = false;
   $('byId').hidden = true;
   clearTimeout(expiry);
   $('approval').hidden = true;
@@ -109,17 +109,10 @@ function render() {
   if (book.cursor === null) return;
   $('login').hidden = true;
   $('shell').hidden = false;
-  if (!book.online) {
-    viewerChecked = false;
-    $('byId').hidden = true;
-  } else if (!viewerChecked) {
-    viewerChecked = true;
-    book.request('capabilities').then(({serverMode}) => {
-      $('byId').hidden = !book.online || !serverMode?.connectById;
-      if (!$('byId').hidden && /^#(?:probe|connect)=[0-9]{12}$/.test(location.hash)) {
-        location.replace('/viewer/' + location.hash);
-      }
-    }).catch(() => { viewerChecked = false; });
+  $('invite').hidden = !book.online || !book.serverMode?.invitations || !book.serverMode.connectById;
+  $('byId').hidden = !book.online || !book.serverMode?.connectById;
+  if (!$('byId').hidden && /^#(?:probe|connect)=[0-9]{12}$/.test(location.hash)) {
+    location.replace('/viewer/' + location.hash);
   }
   for (const button of modal.querySelectorAll('form button.primary, #edit, #remove')) {
     if (!book.online) button.disabled = true;
@@ -155,7 +148,7 @@ function render() {
   const visible = entries.filter(e => {
     if (section === 'favorites' && !favorites.has(e.id)) return false;
     if (currentFolder() && !ancestors(e.folderId).some(f => f.id === section)) return false;
-    return [e.name, target(e), ...e.tags].some(s => s.toLocaleLowerCase().includes(query));
+    return [e.name, target(e), e.publicId || '', platform(book.devices.get(e.deviceId)), ...e.tags].some(s => s.toLocaleLowerCase().includes(query));
   });
   $('count').textContent = visible.length;
   $('results').className = layout;
@@ -165,7 +158,8 @@ function render() {
       icon('computer') + '</span><span class="summary"><strong>' + esc(e.name) + '</strong><code>' +
       esc(address(e)) + '</code></span></button><button class="icon star" data-star="' + e.id +
       '" aria-pressed="' + fav + '" aria-label="' + (fav ? 'Убрать из избранного' : 'В избранное') + '">' +
-      icon('star') + '</button><div class="labels">' + (e.deviceId ? state(book.devices.get(e.deviceId)) : '') + tags(e) + '</div><footer><span>' +
+      icon('star') + '</button><div class="labels">' + (e.deviceId ? state(book.devices.get(e.deviceId)) : '') +
+      (e.publicId ? '<span>' + esc(platform(book.devices.get(e.deviceId))) + '</span>' : '') + tags(e) + '</div><footer><span>' +
       icon('folder') + esc(book.folders.get(e.folderId)?.name ?? 'Без папки') + '</span>' + connect(e) + '</footer></article>';
   }).join('');
   if (!visible.length) {
@@ -185,6 +179,17 @@ function state(device) {
   const badge = (text, tone = '') => '<span class="deviceState ' + tone + '">' + text + '</span>';
   if (!device) return badge('Состояние неизвестно');
   if (device.revoked) return badge('Регистрация отозвана', 'revoked');
+  if (device.mode === 'server') {
+    if (!book.online) return badge('Состояние неизвестно');
+    switch (device.state) {
+      case 'online': return badge('В сети', 'online');
+      case 'offline': return badge('Не в сети');
+      case 'pin_required': return badge('Ожидает назначения PIN', 'waiting');
+      case 'control_disabled': return badge('Контроль не включён', 'waiting');
+      case 'update_required': return badge('Требуется обновление', 'waiting');
+      default: return badge('Состояние неизвестно');
+    }
+  }
   let status = !book.online ? badge('Состояние неизвестно') :
     device.online ? badge('Есть связь с сервером', 'online') : badge('Нет связи с сервером');
   if (!device.pinSet) status += badge('Ожидает назначения PIN', 'waiting');
@@ -198,20 +203,24 @@ function seen(d) {
 
 function renderDevices(query) {
   const devices = [...book.devices.values()].sort(byName).filter(d =>
-    [d.name, address(d), d.platform, d.id].some(value => value.toLocaleLowerCase().includes(query)));
+    [d.name, address(d), d.publicId || '', platform(d), d.id].some(value => value.toLocaleLowerCase().includes(query)));
   $('count').textContent = devices.length;
   $('results').className = 'registry';
   $('results').innerHTML = devices.map(d =>
     '<button class="deviceRow" data-device="' + esc(d.id) + '"><span class="machine">' + icon('devices') +
     '</span><span class="summary"><strong>' + esc(d.name) + '</strong><code>' + esc(address(d)) +
-    '</code></span><span class="labels">' + state(d) + '</span><span class="hint">Последняя связь<br>' +
-    esc(seen(d)) + '</span>' + icon('next') + '</button>'
+    '</code></span><span class="labels">' + state(d) + '</span><span class="hint">' +
+    (d.mode === 'server' ? esc(platform(d)) : 'Последняя связь<br>' + esc(seen(d))) + '</span>' + icon('next') + '</button>'
   ).join('') || '<div class="empty"><h2>' + (query ? 'Ничего не найдено' : 'Нет зарегистрированных устройств') +
     '</h2><p>Регистрация выполняется в приложении TailRemote на компьютере.</p></div>';
 }
 
 function deviceInfo(d) {
   if (!d) return '<p>Данные регистрации недоступны.</p>';
+  if (d.mode === 'server') {
+    return '<div class="labels">' + state(d) + '</div><p>' + esc(platform(d)) + ' · ' + esc(d.version) +
+      '</p><p class="hint">Для подключения потребуется PIN компьютера.</p>';
+  }
   const id = esc(d.id);
   const commands = [];
   if (d.pendingHost && !d.revoked) commands.push('approve-address ' + id + ' ' + esc(d.pendingHost) + ' ' + esc(d.pendingPort));
@@ -227,6 +236,13 @@ function deviceInfo(d) {
 }
 
 function deviceDetail(d) {
+  if (d.mode === 'server') {
+    const entry = [...book.entries.values()].find(e => e.deviceId === d.id && e.publicId === d.publicId);
+    if (entry) return detail(entry);
+    show(d.name, '<div class="detail" data-registry="' + esc(d.id) + '"><code>' + esc(address(d)) +
+      '</code>' + deviceInfo(d) + '</div>' + connect({deviceId:d.id, publicId:d.publicId}));
+    return;
+  }
   show(d.name, '<div class="detail" data-registry="' + esc(d.id) + '"><code>https://' + esc(address(d)) + '</code>' +
     deviceInfo(d) + '</div><div class="actions"><button id="linkDevice" class="primary" ' +
     (d.revoked || !book.online ? 'disabled' : '') + '>Добавить в книгу</button></div>');
@@ -253,7 +269,15 @@ function refreshDetail() {
 }
 
 function connect(e) {
+  if (e.publicId) {
+    const d = book.devices.get(e.deviceId);
+    if (!book.online || !book.serverMode?.connectById || d?.mode !== 'server' ||
+        d.state !== 'online' || d.revoked || !d.pinSet || d.publicId !== e.publicId || !/^[0-9]{12}$/.test(e.publicId)) return '';
+    return '<a data-open="' + esc(e.id || '') + '" href="/viewer/#connect=' + e.publicId +
+      '" target="_blank" rel="noopener noreferrer">Подключиться' + icon('arrow') + '</a>';
+  }
   if (e.deviceId) {
+    if (!book.legacy) return '';
     const d = book.devices.get(e.deviceId);
     if (!book.online || !d?.pinSet || d.revoked || e.host !== d.host || e.port !== d.port || e.scheme !== 'https') return '';
   }
@@ -298,20 +322,20 @@ function editor(kind, item = {}) {
   const parent = item[folderKey] ?? currentFolder()?.id ?? '';
   const fields = '<label>Название<input name="name" required autofocus maxlength="100" placeholder="' +
     (entry ? 'Рабочий компьютер' : 'Например, Офис') + '" value="' + esc(item.name ?? '') + '"></label>' +
-    (entry ? '<div class="address"><label>Протокол<select name="scheme"><option>https</option><option' +
+    (item.publicId ? '<p class="hint">' + esc(address(item)) + '</p>' : entry ? '<div class="address"><label>Протокол<select name="scheme"><option>https</option><option' +
       (item.scheme === 'http' ? ' selected' : '') + '>http</option></select></label>' +
-      '<label>DNS или IP<input name="host" required placeholder="mac.example.ts.net" value="' + esc(item.host ?? '') +
+      '<label>DNS или IP<input name="host" required placeholder="192.168.1.20" value="' + esc(item.host ?? '') +
       '"></label><label>Порт<input type="number" name="port" required min="1" max="65535" value="' + (item.port ?? 7443) + '"></label></div>' : '') +
     '<label>' + (entry ? 'Папка' : 'Родительская папка') + '<select name="' + folderKey + '">' +
     options(parent, entry ? undefined : id) + '</select></label>' +
     (entry ? '<label>Теги<input name="tags" placeholder="Через запятую" value="' + esc(item.tags?.join(', ') ?? '') +
       '"></label><label>Заметка<textarea name="note" rows="3" maxlength="2000">' + esc(item.note ?? '') + '</textarea></label>' : '');
   show(title, '<form id="editForm">' + fields + '<div id="conflict" hidden></div><p role="alert" class="error"></p>' +
-    '<div class="actions">' + (id ? '<button type="button" class="danger" id="remove">' + icon('trash') + 'Удалить</button>' : '') +
+    '<div class="actions">' + (id && !item.publicId ? '<button type="button" class="danger" id="remove">' + icon('trash') + 'Удалить</button>' : '') +
     '<button type="button" data-close>Отмена</button><button class="primary" id="save">Сохранить</button></div></form>');
-  if (id) $('remove').onclick = () => confirmDelete(kind,item);
+  if (id && !item.publicId) $('remove').onclick = () => confirmDelete(kind,item);
   const form = $('editForm');
-  if (item.deviceId) {
+  if (item.deviceId && !item.publicId) {
     for (const control of form.querySelectorAll('.address input, .address select')) control.disabled = true;
     form.querySelector('.address').insertAdjacentHTML('afterend', '<p class="hint">Адрес меняется только через регистрацию устройства.</p>');
   }
@@ -325,10 +349,10 @@ function editor(kind, item = {}) {
     const errorBox = form.querySelector('.error');
     if (!data.name) {errorBox.textContent = 'Укажите название.';return;}
     if (entry) {
-      if (item.deviceId) {
+      if (item.deviceId && !item.publicId) {
         Object.assign(data, {scheme:item.scheme, host:item.host, port:item.port});
         if (!id) data.deviceId = item.deviceId;
-      } else data.port = Number(data.port);
+      } else if (!item.publicId) data.port = Number(data.port);
       data.tags = [...new Set(data.tags.split(',').map(t => t.trim()).filter(Boolean))];
       if (data.tags.length > 20 || data.tags.some(t => [...t].length > 32)) {
         errorBox.textContent = 'До 20 тегов по 32 символа.';return;
@@ -339,7 +363,7 @@ function editor(kind, item = {}) {
     try {
       if (!book.online) throw new Error();
       const saved = await book.request(id ? kind + '/' + id : kind, id ? 'PUT' : 'POST', data,
-        id ? {'If-Match':'"' + version + '"'} : {'Idempotency-Key':key});
+        id ? {'If-Match':'"' + version + '"'} : {'Idempotency-Key':key}, item.publicId ? 2 : 1);
       await book.refresh();
       if (!form.isConnected) return;
       modal.close();
@@ -350,7 +374,7 @@ function editor(kind, item = {}) {
       if (error.status === 412) {
         const other = error.current;
         version = other.version;
-        const compare = row => [row.name, entry ? target(row) : '', book.folders.get(row[folderKey])?.name ?? 'Без папки',
+        const compare = row => [row.name, entry ? target(item.publicId ? item : row) : '', book.folders.get(row[folderKey])?.name ?? 'Без папки',
           row.tags?.join(', '), row.note].filter(Boolean).map(esc).join('<br>');
         $('conflict').hidden = false;
         $('conflict').innerHTML = '<strong>Запись изменена на другом устройстве</strong><div><b>Ваша версия</b><br>' +
@@ -382,7 +406,8 @@ function confirmDelete(kind, item) {
     try {
       if (!book.online) throw new Error();
       const path = kind + '/' + item.id + (move ? '?moveTo=' + encodeURIComponent($('move').value) : '');
-      await book.request(path, 'DELETE', undefined, {'If-Match':'"' + item.version + '"'});
+      await book.request(path, 'DELETE', undefined, {'If-Match':'"' + item.version + '"'},
+        folder && book.serverMode?.apiVersion === 2 ? 2 : 1);
       if (form.isConnected) modal.close();
       await book.refresh();
       toast('Удалено из книги');
@@ -411,6 +436,8 @@ $('reveal').onclick = () => {
 };
 
 // The approval page never loads a cached book or accepts a destination from the URL.
+const incoming = location.hash.startsWith('#enroll=') ? location.hash : '';
+if (incoming) history.replaceState(null, '', '/');
 const approving = location.hash.startsWith('#access=');
 const requestID = location.hash.slice('#access='.length);
 const accessPath = 'access-requests/' + requestID;
@@ -474,7 +501,7 @@ $('approve').onsubmit = async event => {
   } finally { button.disabled = false; }
 };
 window.addEventListener('hashchange', () => {
-  if (approving || location.hash.startsWith('#access=') || /^#(?:probe|connect)=/.test(location.hash)) location.reload();
+  if (approving || location.hash.startsWith('#enroll=') || location.hash.startsWith('#access=') || /^#(?:probe|connect)=/.test(location.hash)) location.reload();
 });
 
 $('auth').onsubmit = async event => {
@@ -506,6 +533,39 @@ $('logout').onclick = async () => {
 $('menu').onclick = () => $('shell').classList.add('drawer');
 $('shade').onclick = () => $('shell').classList.remove('drawer');
 $('query').oninput = render;
+function showInvitation(link, expiresAt) {
+  const hint = expiresAt ? 'Ссылка действует до ' + new Date(expiresAt * 1000).toLocaleTimeString('ru') +
+    ' или до выхода из книги. Передайте её только владельцу компьютера.' : 'Ссылка действует до 10 минут после создания.';
+  show('Регистрация компьютера', '<div class="detail"><p>Скопируйте ссылку. В приложении TailRemote выберите «Сервер», вставьте ссылку и задайте PIN.</p>' +
+    '<label>Одноразовая ссылка<input id="inviteURL" readonly autocomplete="off"></label>' +
+    '<p class="hint">' + esc(hint) + '</p><div class="actions"><button id="copyInvite" class="primary">Скопировать ссылку</button></div></div>');
+  const field = $('inviteURL'), button = $('copyInvite');
+  field.value = link;
+  field.onclick = () => field.select();
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(field.value);
+      button.textContent = 'Ссылка скопирована';
+    } catch {
+      field.select();
+      button.textContent = 'Скопируйте выделенную ссылку';
+    }
+  };
+  modal.addEventListener('close', () => {
+    field.value = '';
+    if (incoming) location.replace('/');
+  }, {once:true});
+}
+
+$('invite').onclick = async () => {
+  $('invite').disabled = true;
+  try {
+    const {token, expiresAt} = await book.request('invitations', 'POST', undefined, {}, 2);
+    if (!modal.open) showInvitation(location.origin + '/#enroll=' + token, expiresAt);
+  } catch (error) {
+    if (error.status !== 401) toast(error.status === 429 ? 'Слишком много приглашений. Повторите позже.' : busyMessage);
+  } finally { $('invite').disabled = false; }
+};
 $('newEntry').onclick = () => editor('entries');
 $('newFolder').onclick = () => editor('folders');
 $('folderEdit').onclick = () => editor('folders',currentFolder());
@@ -558,7 +618,13 @@ document.addEventListener('visibilitychange', poll);
 window.addEventListener('online',poll);
 window.addEventListener('offline',poll);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/worker.js').catch(() => {});
-if (approving) loadApproval();
+if (incoming) {
+  if (/^#enroll=tr1_[A-Za-z0-9_-]{43}$/.test(incoming)) {
+    showInvitation(location.origin + '/' + incoming);
+  } else {
+    approvalState('Неверная ссылка', 'Попросите новую ссылку на регистрацию.');
+  }
+} else if (approving) loadApproval();
 else book.start().catch(error => {
   if (error.status !== 401) signedOut(busyMessage);
 });

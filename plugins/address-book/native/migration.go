@@ -21,7 +21,7 @@ func legacyDevice(dir string) (Device, error) {
 		return Device{}, errStorage
 	}
 	d, err := Load(dir)
-	if err != nil || d.Platform != "windows" || d.PublicID != "" {
+	if err != nil || d.Platform != nativePlatform() || d.PublicID != "" {
 		return Device{}, errStorage
 	}
 	return d, nil
@@ -108,7 +108,7 @@ func Transition(dir, target, secret string, rollback bool, confirm func(Migratio
 			if d.ID != c.ID {
 				continue
 			}
-			if d.Platform != "windows" || !d.PinSet || d.Revoked || !publicID.MatchString(d.PublicID) {
+			if d.Platform != nativePlatform() || !d.PinSet || d.Revoked || !publicID.MatchString(d.PublicID) {
 				return errDenied
 			}
 			if c.PublicID == "" {

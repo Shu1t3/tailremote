@@ -28,15 +28,15 @@ static void drawControl(int id) {
                        : isErrHint                                                         ? warnOrange
                                                                                            : muted;
         drawText(controls[id].text, fmt, 0.0f, 0.0f, float(bw), float(bh), col);
-    } else if (id == TabTailscale || id == TabDirect) {
-        bool isTs = (id == TabTailscale);
-        bool selected = (isTs && shareTab == ShareTab::Tailscale) || (!isTs && shareTab == ShareTab::Direct);
+    } else if (id == TabServer || id == TabDirect) {
+        bool isTs = (id == TabServer);
+        bool selected = (isTs && shareTab == ShareTab::Server) || (!isTs && shareTab == ShareTab::Direct);
         bool active = isTs ? (!model.url.empty() && model.networkError.empty())
                            : (model.directEnabled && model.directError.empty());
         if (!selected && hot) {
             fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(6.0f), btnHover, line, 0.0f, 0.0f);
         }
-        std::wstring label = isTs ? L"Tailscale" : L"LAN / VPN";
+        std::wstring label = isTs ? L"Сервер" : L"LAN";
         auto *tf = selected ? fmtTabSemiBold.Get() : fmtTabMedium.Get();
         float tw = measureTextWidth(label, tf);
         float dotD = pxf(6.0f);
@@ -75,13 +75,13 @@ static void drawControl(int id) {
                         sw, st.Get());
         rt->DrawLine(D2D1::Point2F(cx, cy + pxf(2.0f)), D2D1::Point2F(cx + pxf(3.4f), cy - pxf(1.6f)), br.Get(),
                         sw, st.Get());
-    } else if (id == TsOpenConsole) {
+    } else if (id == EnrollHost) {
         COLORREF fill = pressed ? (darkMode ? RGB(48, 64, 92) : RGB(220, 232, 255))
                         : hot   ? (darkMode ? RGB(44, 58, 82) : RGB(228, 238, 255))
                                 : tint;
         COLORREF edge = hot ? accent : (darkMode ? RGB(64, 88, 128) : RGB(196, 218, 252));
         fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(9.0f), fill, edge, 1.0f, 1.0f);
-        auto name = controls[TsOpenConsole].text;
+        auto name = controls[EnrollHost].text;
         float tw = measureTextWidth(name, fmtSemiBold.Get());
         float gap = pxf(6.0f), arrowW = pxf(10.0f);
         float totalW = tw + gap + arrowW;
@@ -579,7 +579,7 @@ void paint() {
                             px(14), std::max(4, px(7)), pxf(2.0f));
         fillRoundRect(pxf(20.0f), pxf(cardTopF), pxf(float(width - 40)), pxf(cardH), pxf(14.0f), card, line,
                       borderAlpha);
-        if (shareTab == ShareTab::Tailscale) {
+        if (shareTab == ShareTab::Server) {
             drawLaptopTile(pxf(36.0f), pxf(cardTopF + 15.0f), pxf(40.0f), pxf(40.0f), pxf(10.0f), false,
                            model.deviceType == "desktop");
         } else if (model.directEnabled && cardH >= 120.0f) {
@@ -599,7 +599,7 @@ void paint() {
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->PushAxisAlignedClip(D2D1::RectF(0, float(px(82)-scrollY), float(client.right),
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
-        for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsCopyAiBtn, DirectTitle, DirToggle,
+        for (int id : {HostLabel, HintLabel, Copy, QR, EnrollHost, TsCopyAiBtn, DirectTitle, DirToggle,
                        DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
                        DirQrBtn})
             drawControl(id);
@@ -646,7 +646,7 @@ void paint() {
 
         fillRoundRect(pxf(float((width - 178) / 2 + 2) + 88 * tabAnim), pxf(13), pxf(86), pxf(22), pxf(6),
                       segSelected, line, highContrast ? 1.f : darkMode ? .85f : .45f);
-        for (int id : {StatusLabel, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
+        for (int id : {StatusLabel, TabServer, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
             drawControl(id);
         const HRESULT endHr = rt->EndDraw();
         if (SUCCEEDED(endHr)) {

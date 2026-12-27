@@ -69,10 +69,9 @@ struct DirectorySnapshot: Codable {
     }
 
     func destination(_ entry: BookEntry) -> URL? {
-        guard let id = entry.deviceId else { return entry.url }
-        guard let device = devices[id], device.pinSet, !device.revoked, device.pendingHost == nil,
-              entry.host == device.host, entry.port == device.port, entry.scheme == "https",
-              entry.host.hasSuffix(".ts.net") else { return nil }
+        // Old managed entries stay visible only for migration. Never open
+        // their previous endpoint or treat them as unauthenticated LAN entries.
+        guard entry.deviceId == nil, !entry.host.lowercased().hasSuffix(".ts.net") else { return nil }
         return entry.url
     }
 }
@@ -121,11 +120,11 @@ struct BookAPI {
     }
 
     func add(name: String, url: URL, cookie: String) async throws {
-        guard let host = url.host, url.scheme == "https", host.hasSuffix(".ts.net"),
+        guard let host = url.host, url.scheme == "http", !host.lowercased().hasSuffix(".ts.net"),
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               url.path.isEmpty || url.path == "/" else { throw Failure.invalidResponse }
         _ = try await request("entries", "POST", cookie: cookie, fields: [
-            "name": name, "host": host, "scheme": "https", "port": url.port ?? 443
+            "name": name, "host": host, "scheme": "http", "port": url.port ?? 80
         ])
     }
 

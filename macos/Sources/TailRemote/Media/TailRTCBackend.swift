@@ -507,7 +507,6 @@ final class TailRTCSession {
         }
 
         tailrtc_set_preferred_codec(rtc, wantHEVC ? "H265" : "H264")
-        tailrtc_set_tailscale_only(rtc, options.direct ? 0 : 1)
         if let fixedBps {
             tailrtc_set_bitrate_limits(rtc, UInt32(fixedBps), UInt32(fixedBps))
         } else {

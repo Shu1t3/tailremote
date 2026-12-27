@@ -527,7 +527,7 @@ static void test_http_update_contract(const char *host_bin) {
         char *const argv[] = {
             (char *)host_bin, "up", "--direct",
             "--port", port_str, "--token", "TEST12",
-            "--no-serve", "--web-dir", web_dir, NULL
+            "--web-dir", web_dir, NULL
         };
         execv(host_bin, argv);
         _exit(127);
@@ -587,7 +587,14 @@ static void test_http_update_contract(const char *host_bin) {
         }
         nap_ms(50);
     }
+#ifdef TEST_SIGNED_UPDATER
+    CHECK(!got_avail);
+    CHECK(http_req(host_port, "POST", "/api/update/install", origin, "TEST12", NULL,
+                   resp, sizeof(resp), &body) == 409);
+    goto shutdown_host;
+#else
     CHECK(got_avail);
+#endif
 
     /* Wrong Origin is rejected even when authenticated */
     CHECK(http_req(host_port, "POST", "/api/update/install", "http://evil.example", "TEST12", NULL,
@@ -638,6 +645,9 @@ static void test_http_update_contract(const char *host_bin) {
     tr_json_free(root);
     CHECK(stat(marker_path, &mst) == 0 && mst.st_size == first_size);
 
+#ifdef TEST_SIGNED_UPDATER
+shutdown_host:
+#endif
     kill(pid, SIGTERM);
     int wstatus = 0;
     CHECK(waitpid(pid, &wstatus, 0) == pid);

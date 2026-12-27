@@ -215,7 +215,7 @@ void tr_panel_fuzz_step(tr_wl_panel_t *p, uint64_t *rng) {
         tr_panel_inject_pointer_motion(p, 0.0, 0.0);
         tr_panel_inject_pointer_button(p, false);
         break;
-    case 2: fuzz_click_rect(p, (r & 16U) ? p->layout.tab_direct : p->layout.tab_tailscale); break;
+    case 2: fuzz_click_rect(p, (r & 16U) ? p->layout.tab_direct : p->layout.tab_server); break;
     case 3:
         if (p->state.share_tab != TR_TAB_DIRECT) fuzz_click_rect(p, p->layout.tab_direct);
         fuzz_click_rect(p, p->layout.direct_toggle);
@@ -238,7 +238,7 @@ void tr_panel_fuzz_step(tr_wl_panel_t *p, uint64_t *rng) {
         break;
     }
     case 5:
-        if (p->state.share_tab != TR_TAB_TAILSCALE) fuzz_click_rect(p, p->layout.tab_tailscale);
+        if (p->state.share_tab != TR_TAB_SERVER) fuzz_click_rect(p, p->layout.tab_server);
         fuzz_click_rect(p, (r & 16U) ? p->layout.copy_btn : p->layout.qr_badge);
         break;
     case 6:

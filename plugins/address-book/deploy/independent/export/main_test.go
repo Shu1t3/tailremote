@@ -82,3 +82,61 @@ func TestRotation(t *testing.T) {
 		t.Fatal("old private key retained")
 	}
 }
+
+func TestCertbot(t *testing.T) {
+	const name, domain = "npm-42", "turn.example.test"
+	src, dst := t.TempDir(), t.TempDir()
+	live, archive := filepath.Join(src, "live", name), filepath.Join(src, "archive", name)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.MkdirAll(live, 0700))
+	must(os.MkdirAll(archive, 0700))
+	now := time.Now()
+	issue := func(n string, names ...string) {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		must(err)
+		key, err := x509.MarshalECPrivateKey(k)
+		must(err)
+		c := &x509.Certificate{SerialNumber: big.NewInt(2), DNSNames: names, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, c, c, &k.PublicKey, k)
+		must(err)
+		must(os.WriteFile(filepath.Join(archive, "fullchain"+n+".pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600))
+		must(os.WriteFile(filepath.Join(archive, "privkey"+n+".pem"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: key}), 0600))
+	}
+	link := func(file, n string) {
+		tmp := filepath.Join(live, "next")
+		must(os.Symlink("../../archive/"+name+"/"+file+n+".pem", tmp))
+		must(os.Rename(tmp, filepath.Join(live, file+".pem")))
+	}
+	sync := func() error { return syncCertbot(src, name, dst, domain, os.Getgid(), now) }
+	issue("1", domain, "book.example.test")
+	link("fullchain", "1")
+	link("privkey", "1")
+	if sync() == nil {
+		t.Fatal("shared key accepted")
+	}
+	issue("2", domain)
+	link("fullchain", "2")
+	link("privkey", "2")
+	must(sync())
+	active := filepath.Join(dst, "current")
+	previous, err := os.Readlink(active)
+	must(err)
+	issue("3", domain)
+	link("fullchain", "3")
+	if sync() == nil {
+		t.Fatal("partial renewal accepted")
+	}
+	if current, err := os.Readlink(active); err != nil || current != previous {
+		t.Fatal("active pair lost")
+	}
+	link("privkey", "3")
+	must(sync())
+	if current, err := os.Readlink(active); err != nil || current == previous {
+		t.Fatal("rotation failed")
+	}
+}

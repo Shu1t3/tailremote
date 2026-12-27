@@ -451,16 +451,6 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     if (pthread_mutex_init(&p.update_mu, NULL) == 0) p.update_mu_init = true;
     if (pthread_mutex_init(&p.autostart_mu, NULL) == 0) p.autostart_mu_init = true;
     if (pthread_mutex_init(&p.refresh_mu, NULL) == 0) p.refresh_mu_init = true;
-    const char *no_probe_env = getenv("TAILREMOTE_PANEL_NO_PEER_PROBE");
-    bool enable_peer_probe = (p.cfg.fuzz_steps == 0) && (!no_probe_env || no_probe_env[0] == '\0');
-    if (enable_peer_probe) {
-        if (pthread_mutex_init(&p.probe_mu, NULL) == 0) {
-            p.probe_mu_init = true;
-        }
-        atomic_init(&p.probe_stop, false);
-        p.state.peers_scanning = true;
-        p.next_probe_ms = tr_panel_monotonic_ms();
-    }
     if (p.cfg.fuzz_steps > 0) {
         tr_panel_refresh_live_state(&p.state, p.cfg.host_port, true);
     } else {
@@ -594,13 +584,6 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
         tr_panel_poll_update_result(&p);
         tr_panel_poll_autostart_result(&p);
 
-        /* Harvest async peer probe results & kick periodic discovery */
-        tr_panel_poll_peer_probe_result(&p);
-        if (p.cfg.fuzz_steps == 0 && p.configured && !p.probe_thread_active &&
-            p.next_probe_ms > 0 && now >= p.next_probe_ms) {
-            tr_panel_start_peer_probe_async(&p);
-        }
-
         /* Harvest async live-state refresh & kick periodic refresh every 4s */
         tr_panel_poll_refresh_result(&p);
         if (now - p.last_refresh_ms >= 4000) {
@@ -644,7 +627,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
 
         int timeout_ms = (p.cfg.fuzz_steps > 0 && p.configured) ? 5
                        : (any_clip_pending ? 20
-                       : (any_active_timer || p.probe_thread_active || p.wake_thread_active ||
+                       : (any_active_timer || p.wake_thread_active ||
                           p.update_thread_active || p.refresh_thread_active ? 80 : 500));
 
         struct pollfd pfds[3];
@@ -703,15 +686,6 @@ cleanup:
     tr_panel_cleanup_autostart(&p);
     tr_panel_cleanup_update(&p);
     tr_panel_cleanup_wake(&p);
-    if (p.probe_thread_active) {
-        atomic_store(&p.probe_stop, true);
-        pthread_join(p.probe_thread, NULL);
-        p.probe_thread_active = false;
-    }
-    if (p.probe_mu_init) {
-        pthread_mutex_destroy(&p.probe_mu);
-        p.probe_mu_init = false;
-    }
     if (p.wake_evfd >= 0) {
         close(p.wake_evfd);
         p.wake_evfd = -1;

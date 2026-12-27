@@ -193,8 +193,8 @@ func validateParent(ctx context.Context, tx *sql.Tx, parent, id string) error {
 	return nil
 }
 
-func deleteItem(ctx context.Context, tx *sql.Tx, id string, move bool, target string) error {
-	if move {
+func deleteItem(ctx context.Context, tx *sql.Tx, id string, move bool, target string, v2 bool) error {
+	if move && !v2 {
 		// A v1 moveTo must not silently reparent an invisible v2 target.
 		var hidden bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM book_items
@@ -204,6 +204,8 @@ func deleteItem(ctx context.Context, tx *sql.Tx, id string, move bool, target st
 		if hidden {
 			return problem(409, "folder_not_empty")
 		}
+	}
+	if move {
 		if err := validateParent(ctx, tx, target, id); err != nil {
 			return err
 		}

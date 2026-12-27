@@ -3,13 +3,11 @@ import ServiceManagement
 
 struct HubState: Equatable {
     enum AICopyTarget: Equatable {
-        case tailscale, direct, discovery
+        case direct, discovery
     }
 
     let languageCode: String
     let deviceName: String
-    let remoteURL: String?
-    let networkError: String?
     let displayError: String?
     let screenRecording: Bool
     let accessibility: Bool
@@ -24,7 +22,6 @@ struct HubState: Equatable {
     let copiedPeerID: String?
     let discovering: Bool
     let discoveryError: String?
-    let copied: Bool
     let directEnabled: Bool
     let directPort: UInt16
     let directToken: String
@@ -32,7 +29,6 @@ struct HubState: Equatable {
     let selectedDirectAddress: String
     let directError: String?
     let directCopied: Bool
-    let shareTab: HubViewModel.ShareTab
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
@@ -67,8 +63,8 @@ struct HubState: Equatable {
 final class HubViewModel {
     private let host: HostController
     let updater: AppUpdater
-    private let onSyncTailnet: (@escaping @MainActor () -> Void) -> Void
     #if ADDRESS_BOOK
+    var openServer: (() -> Void)?
     var openBookEntry: ((URL, String) -> Void)?
     #endif
     private let onOpenPeer: (DesktopPeer) -> Void
@@ -101,12 +97,6 @@ final class HubViewModel {
 
     var deviceName = "" {
         didSet { if deviceName != oldValue { notifyChange() } }
-    }
-    var remoteURL: String? {
-        didSet { if remoteURL != oldValue { notifyChange() } }
-    }
-    var networkError: String? {
-        didSet { if networkError != oldValue { notifyChange() } }
     }
     var displayError: String? {
         didSet { if displayError != oldValue { notifyChange() } }
@@ -155,9 +145,6 @@ final class HubViewModel {
     var discoveryError: String? {
         didSet { if discoveryError != oldValue { notifyChange() } }
     }
-    var copied = false {
-        didSet { if copied != oldValue { notifyChange() } }
-    }
     var directEnabled = false {
         didSet { if directEnabled != oldValue { notifyChange() } }
     }
@@ -179,29 +166,11 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var shareTab: ShareTab = (UserDefaults.standard.string(forKey: "ShareTab") == "direct" ? .direct : .tailscale) {
-        didSet {
-            #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
-            if !UITestHarness.isEnabled(CommandLine.arguments) {
-                UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
-            }
-            #else
-            UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
-            #endif
-            if shareTab != oldValue { notifyChange() }
-        }
-    }
-
     private var directInFlight = false
     private var desiredDirectEnabled: Bool?
-    private var copyResetWork: DispatchWorkItem?
     private var directCopyResetWork: DispatchWorkItem?
     private var peerCopyResetWork: DispatchWorkItem?
     private var aiCopyResetWork: DispatchWorkItem?
-
-    enum ShareTab: Equatable {
-        case tailscale, direct
-    }
 
     var directShareURL: String? {
         HubState.activeDirectIP(
@@ -220,14 +189,12 @@ final class HubViewModel {
     init(
         host: HostController,
         updater: AppUpdater? = nil,
-        onSyncTailnet: @escaping (@escaping @MainActor () -> Void) -> Void,
         onOpenPeer: @escaping (DesktopPeer) -> Void,
         onPeersUpdated: @escaping ([DesktopPeer]) -> Void,
         readRecent: @escaping () -> [String: String]
     ) {
         self.host = host
         self.updater = updater ?? .shared
-        self.onSyncTailnet = onSyncTailnet
         self.onOpenPeer = onOpenPeer
         self.onPeersUpdated = onPeersUpdated
         self.readRecent = readRecent
@@ -235,7 +202,6 @@ final class HubViewModel {
     }
 
     deinit {
-        copyResetWork?.cancel()
         directCopyResetWork?.cancel()
         peerCopyResetWork?.cancel()
         aiCopyResetWork?.cancel()
@@ -249,8 +215,6 @@ final class HubViewModel {
         return HubState(
             languageCode: AppLanguage.shared.resolvedCode,
             deviceName: deviceName,
-            remoteURL: remoteURL,
-            networkError: networkError,
             displayError: displayError,
             screenRecording: screenRecording,
             accessibility: accessibility,
@@ -265,7 +229,6 @@ final class HubViewModel {
             copiedPeerID: copiedPeerID,
             discovering: discovering,
             discoveryError: discoveryError,
-            copied: copied,
             directEnabled: directEnabled,
             directPort: directPort,
             directToken: directToken,
@@ -273,7 +236,6 @@ final class HubViewModel {
             selectedDirectAddress: selectedDirectAddress,
             directError: directError,
             directCopied: directCopied,
-            shareTab: shareTab,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
             appVersion: updater.currentVersion
@@ -301,8 +263,6 @@ final class HubViewModel {
     func refreshLocal() {
         performBatch {
             deviceName = Host.current().localizedName ?? "Mac"
-            remoteURL = host.access?.url.absoluteString
-            networkError = host.networkError
             displayError = host.displayError
             let perms = PlatformPermissions.status()
             screenRecording = perms["screen"] ?? false
@@ -333,11 +293,12 @@ final class HubViewModel {
     private var refreshInFlight = false
 
     func refreshPeers(
-        skipSync: Bool = false,
         background: Bool = false,
         completion: (@MainActor () -> Void)? = nil
     ) {
-        if background && host.access == nil && directEnabled {
+        guard host.directConfig.enabled else {
+            peers = []
+            onPeersUpdated([])
             completion?()
             return
         }
@@ -360,66 +321,21 @@ final class HubViewModel {
             self?.discovering = false
             completion?()
         }
-        let afterSync: @MainActor () -> Void = { [weak self] in
-            guard let self else {
-                completion?()
-                return
-            }
-            guard let access = self.host.access else {
-                self.performBatch {
-                    self.peers = []
-                    self.discoveryError = self.host.networkError
+        PeerDiscovery.discover(recent: readRecent()) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.host.directConfig.enabled else { finish(); return }
+                switch result {
+                case .success(let found):
+                    let merged = self.reconcileViewing(found, since: startEpoch)
+                    self.performBatch {
+                        self.discoveryError = nil
+                        self.peers = merged
+                    }
+                    self.onPeersUpdated(merged)
+                case .failure(let error):
+                    self.discoveryError = error.localizedDescription
                 }
-                self.onPeersUpdated([])
                 finish()
-                return
-            }
-            let onPartial: (@Sendable ([DesktopPeer]) -> Void)?
-            if self.peers.isEmpty {
-                onPartial = { [weak self] partial in
-                    DispatchQueue.main.async {
-                        guard let self, self.refreshInFlight, partial.count > self.peers.count else { return }
-                        let merged = self.reconcileViewing(partial, since: startEpoch)
-                        self.performBatch {
-                            self.discoveryError = nil
-                            self.peers = merged
-                        }
-                        self.onPeersUpdated(merged)
-                    }
-                }
-            } else {
-                onPartial = nil
-            }
-            PeerDiscovery.discover(
-                recent: self.readRecent(),
-                nodes: access.peers,
-                onPartial: onPartial
-            ) { [weak self] result in
-                DispatchQueue.main.async {
-                    guard let self else {
-                        completion?()
-                        return
-                    }
-                    switch result {
-                    case .success(let found):
-                        let merged = self.reconcileViewing(found, since: startEpoch)
-                        self.performBatch {
-                            self.discoveryError = nil
-                            self.peers = merged
-                        }
-                        self.onPeersUpdated(merged)
-                    case .failure(let error):
-                        self.discoveryError = error.localizedDescription
-                    }
-                    finish()
-                }
-            }
-        }
-        if skipSync {
-            afterSync()
-        } else {
-            onSyncTailnet {
-                afterSync()
             }
         }
     }
@@ -437,19 +353,6 @@ final class HubViewModel {
                 lan: p.lan, lastSeen: p.lastSeen
             )
         }
-    }
-
-    func copyURL() {
-        guard let remoteURL else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(remoteURL, forType: .string)
-        copied = true
-        copyResetWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.copied = false
-        }
-        copyResetWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
     }
 
     func setDirectEnabled(_ enabled: Bool) {
@@ -531,18 +434,14 @@ final class HubViewModel {
 
     func copyTroubleshootingForAI(_ target: HubState.AICopyTarget) {
         switch target {
-        case .tailscale:
-            guard let err = networkError else { return }
-            let status = "tailscaleURL=\(remoteURL ?? "none"), directEnabled=\(directEnabled), directPort=\(directPort)"
-            AITroubleshoot.copyPrompt(context: "Tailscale host setup", error: err, status: status)
         case .direct:
             guard let err = directError else { return }
             let status = "enabled=\(directEnabled), port=\(directPort), interfaces=\(directInterfaces.count)"
             AITroubleshoot.copyPrompt(context: "Direct Network (port \(directPort))", error: err, status: status)
         case .discovery:
             guard let err = discoveryError else { return }
-            let status = "tailscaleURL=\(remoteURL ?? "none"), directEnabled=\(directEnabled)"
-            AITroubleshoot.copyPrompt(context: "Tailscale peer discovery", error: err, status: status)
+            let status = "directEnabled=\(directEnabled)"
+            AITroubleshoot.copyPrompt(context: "LAN peer discovery", error: err, status: status)
         }
         aiCopiedTarget = target
         aiCopyResetWork?.cancel()
@@ -737,7 +636,7 @@ final class HubViewModel {
                     let work = DispatchWorkItem { [weak self] in
                         guard let self else { return }
                         self.peerWakeFeedback[peerID] = nil
-                        self.refreshPeers(skipSync: false, background: true)
+                        self.refreshPeers(background: true)
                     }
                     self.wakeFeedbackWork[peerID] = work
                     DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: work)

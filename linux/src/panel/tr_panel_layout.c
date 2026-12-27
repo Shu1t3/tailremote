@@ -253,7 +253,7 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     double seg_x = ox + floor((content_w - seg_w) * 0.5);
     double seg_y = oy + 10.0;
     l->seg_track = (tr_rect_t){ seg_x, seg_y, seg_w, seg_h };
-    l->tab_tailscale = (tr_rect_t){ seg_x + 2.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
+    l->tab_server = (tr_rect_t){ seg_x + 2.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
     l->tab_direct = (tr_rect_t){ seg_x + 93.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
 
     if (st && st->server_decorations) {
@@ -274,7 +274,7 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     }
     l->share_card = (tr_rect_t){ ox + m, share_y, cw, share_h };
 
-    /* Tailscale Share Card controls */
+    /* Server Share Card controls */
     l->qr_badge = (tr_rect_t){
         l->share_card.x + l->share_card.w - pad - qr_sz,
         l->share_card.y + pad,
@@ -288,7 +288,7 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
         ts_ready ? 122.0 : ai_btn_w, 34.0
     };
 
-    /* Direct Network (LAN / VPN) Share Card controls */
+    /* Direct Network (LAN) Share Card controls */
     l->direct_toggle = (tr_rect_t){
         l->share_card.x + l->share_card.w - pad - 38.0,
         l->share_card.y + 24.0,
@@ -444,11 +444,11 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         h.kind = TR_HIT_CLOSE_BTN;
         return h;
     }
-    if (rect_contains(l->tab_tailscale, x, y)) {
-        h.kind = TR_HIT_TAB_TAILSCALE;
+    if (rect_contains(l->tab_server, x, y)) {
+        h.kind = TR_HIT_TAB_SERVER;
         return h;
     }
-    if (rect_contains(l->tab_direct, x, y)) {
+    if (!st->server_status[0] && rect_contains(l->tab_direct, x, y)) {
         h.kind = TR_HIT_TAB_DIRECT;
         return h;
     }
@@ -457,16 +457,13 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         return h;
     }
 
-    if (st->share_tab == TR_TAB_TAILSCALE) {
-        bool ts_ready = (st->url[0] != '\0' && st->network_error[0] == '\0');
+    if (st->share_tab == TR_TAB_SERVER) {
+#ifdef TR_ADDRESS_BOOK
         if (rect_contains(l->copy_btn, x, y)) {
-            h.kind = ts_ready ? TR_HIT_COPY_BTN : TR_HIT_AI_FIX;
+            h.kind = TR_HIT_BOOK;
             return h;
         }
-        if (st->qr_valid && rect_contains(l->qr_badge, x, y)) {
-            h.kind = TR_HIT_QR_BADGE;
-            return h;
-        }
+#endif
     } else {
         if (rect_contains(l->direct_toggle, x, y)) {
             h.kind = TR_HIT_DIRECT_TOGGLE;

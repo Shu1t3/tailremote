@@ -212,7 +212,7 @@ typedef struct {
 typedef enum {
     TR_HIT_NONE = 0,
     TR_HIT_HEADER_DRAG,
-    TR_HIT_TAB_TAILSCALE,
+    TR_HIT_TAB_SERVER,
     TR_HIT_TAB_DIRECT,
     TR_HIT_CLOSE_BTN,
 #ifdef TR_ADDRESS_BOOK
@@ -254,16 +254,16 @@ typedef struct {
     double content_h;
     tr_rect_t header;
     tr_rect_t seg_track;
-    tr_rect_t tab_tailscale;
+    tr_rect_t tab_server;
     tr_rect_t tab_direct;
     tr_rect_t close_btn;
 
     double share_title_y;
     tr_rect_t share_card;
-    /* Tailscale tab controls */
+    /* Server tab controls */
     tr_rect_t qr_badge;
     tr_rect_t copy_btn;
-    /* Direct Network (LAN / VPN) tab controls */
+    /* Direct Network (LAN) tab controls */
     tr_rect_t direct_toggle;
     tr_rect_t direct_port_pill;
     tr_rect_t direct_addr;

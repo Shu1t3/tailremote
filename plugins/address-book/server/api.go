@@ -23,6 +23,10 @@ import (
 const cookieName = "__Host-tr-session"
 
 type api struct {
+	// Historical fixtures exercise migration from the retired host protocol.
+	// No production configuration enables its registration or access routes.
+	legacyFixture    bool
+	invitations      invitations
 	signals          *signalHub
 	trustedProxy     netip.Addr
 	probeAttempts    limiter
@@ -96,6 +100,10 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		allowed = methods
 	}
 	requestID, hasRequest := strings.CutPrefix(path, "/api/v1/access-requests/")
+	if !a.legacyFixture && (hasRequest || (!v2 && action != "" && r.Method == "POST")) {
+		fail(w, 404, "not_found")
+		return
+	}
 	if hasRequest && requestID != "" && len(requestID) <= 128 && !strings.Contains(requestID, "/") {
 		allowed = "GET, POST"
 	}
@@ -106,7 +114,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.trustedProxy.IsValid() {
 			allowed = "GET"
 		}
-	case "/api/v1/auth":
+	case "/api/v1/auth", invitationsPath:
 		allowed = "POST"
 	case "/api/v1/sessions/current":
 		allowed = "GET, DELETE"
@@ -194,6 +202,10 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
+	if path == invitationsPath {
+		a.createInvitation(w, r, s, now)
+		return
+	}
 	if path == probePath {
 		a.probe(w, r, now)
 		return
@@ -213,8 +225,12 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			commands = signalCommands()
 			relay = a.signals.ice.available()
 		}
-		reply(w, 200, map[string]any{"managedAccess": 1, "platforms": platforms,
-			"serverMode": map[string]any{"apiVersion": 2, "registrationById": true, "connectById": a.signals != nil,
+		managedAccess := 0
+		if a.legacyFixture {
+			managedAccess = 1
+		}
+		reply(w, 200, map[string]any{"managedAccess": managedAccess, "platforms": platforms,
+			"serverMode": map[string]any{"apiVersion": 2, "registrationById": true, "invitations": true, "connectById": a.signals != nil,
 				"signalingVersion": signalingVersion, "commands": commands, "platforms": platforms, "relay": relay}})
 		return
 	}

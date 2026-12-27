@@ -386,6 +386,7 @@ static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
     const char *url = tr_jv_str(tr_jv_get(root, "url"), NULL);
     if (url && url[0]) snprintf(st->url, sizeof(st->url), "%s", url);
 
+    snprintf(st->server_status, sizeof(st->server_status), "%s", tr_jv_str(tr_jv_get(root, "serverStatus"), ""));
     const char *nerr = tr_jv_str(tr_jv_get(root, "networkError"), NULL);
     snprintf(st->network_error, sizeof(st->network_error), "%s", nerr ? nerr : "");
 
@@ -493,15 +494,15 @@ static void populate_mock_peers(tr_panel_state_t *st) {
     memset(st->peers, 0, 3 * sizeof(tr_panel_peer_t));
 
     snprintf(st->peers[0].hostname, sizeof(st->peers[0].hostname), "macbook-pro");
-    snprintf(st->peers[0].dns, sizeof(st->peers[0].dns), "macbook-pro.tail9a2f.ts.net");
-    snprintf(st->peers[0].url, sizeof(st->peers[0].url), "https://macbook-pro.tail9a2f.ts.net:7443");
+    snprintf(st->peers[0].dns, sizeof(st->peers[0].dns), "macbook-pro.example.org");
+    snprintf(st->peers[0].url, sizeof(st->peers[0].url), "https://macbook-pro.example.org:7443");
     st->peers[0].online = true;
     st->peers[0].is_relayed = false;
     st->peers[0].latency_ms = 11;
 
     snprintf(st->peers[1].hostname, sizeof(st->peers[1].hostname), "studio-desktop");
-    snprintf(st->peers[1].dns, sizeof(st->peers[1].dns), "studio-desktop.tail9a2f.ts.net");
-    snprintf(st->peers[1].url, sizeof(st->peers[1].url), "https://studio-desktop.tail9a2f.ts.net:7443");
+    snprintf(st->peers[1].dns, sizeof(st->peers[1].dns), "studio-desktop.example.org");
+    snprintf(st->peers[1].url, sizeof(st->peers[1].url), "https://studio-desktop.example.org:7443");
     snprintf(st->peers[1].relay, sizeof(st->peers[1].relay), "sjc");
     st->peers[1].online = true;
     st->peers[1].is_relayed = true;
@@ -509,8 +510,8 @@ static void populate_mock_peers(tr_panel_state_t *st) {
     st->peers[1].latency_ms = 42;
 
     snprintf(st->peers[2].hostname, sizeof(st->peers[2].hostname), "thinkpad-x1");
-    snprintf(st->peers[2].dns, sizeof(st->peers[2].dns), "thinkpad-x1.tail9a2f.ts.net");
-    snprintf(st->peers[2].url, sizeof(st->peers[2].url), "https://thinkpad-x1.tail9a2f.ts.net:7443");
+    snprintf(st->peers[2].dns, sizeof(st->peers[2].dns), "thinkpad-x1.example.org");
+    snprintf(st->peers[2].url, sizeof(st->peers[2].url), "https://thinkpad-x1.example.org:7443");
     st->peers[2].online = false;
     st->peers[2].can_wake = true;
     st->peers[2].latency_ms = -1;
@@ -549,9 +550,7 @@ void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool 
 
     st->host_running = false;
     uint16_t p1 = host_port ? host_port : 7442;
-    if (!fetch_local_status_port(p1, st) && p1 != TR_TS_DEFAULT_HTTPS_PORT) {
-        (void)fetch_local_status_port(TR_TS_DEFAULT_HTTPS_PORT, st);
-    }
+    (void)fetch_local_status_port(p1, st);
 
     /* Refresh displays directly if host HTTP wasn't reachable */
     if (!st->host_running) {
@@ -561,27 +560,14 @@ void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool 
         st->display_count = (n > 0) ? n : 0;
     }
 
-    /* Collect local non-loopback IPv4 interfaces for Direct Network (LAN / VPN) */
-    st->direct_addr_count = tr_tailscale_local_ipv4s(st->direct_addrs, 8);
+    /* Collect local non-loopback IPv4 interfaces for Direct Network (LAN) */
+    st->direct_addr_count = tr_local_ipv4s(st->direct_addrs, 8);
     if (st->direct_addr_index >= st->direct_addr_count) {
         st->direct_addr_index = 0;
     }
 
     if (fuzz_mode) {
         if (st->peer_count == 0) populate_mock_peers(st);
-    } else if (!st->host_running || !st->hostname[0] || !st->url[0]) {
-        /* Query live Tailscale status for fallback URL/hostname */
-        tr_ts_status_t ts;
-        if (tr_tailscale_query(&ts, TR_TS_DEFAULT_HTTPS_PORT) == 0) {
-            if (!st->hostname[0] && ts.hostname[0]) {
-                snprintf(st->hostname, sizeof(st->hostname), "%s", ts.hostname);
-            }
-            if (!st->url[0] && ts.url[0]) {
-                snprintf(st->url, sizeof(st->url), "%s", ts.url);
-            }
-        } else if (!st->network_error[0] && ts.error[0]) {
-            snprintf(st->network_error, sizeof(st->network_error), "%s", ts.error);
-        }
     }
 
     tr_panel_init_state_defaults(st);
@@ -597,6 +583,7 @@ void tr_panel_merge_live_state(tr_panel_state_t *dst, const tr_panel_state_t *sr
     if (src->version[0]) snprintf(dst->version, sizeof(dst->version), "%s", src->version);
     snprintf(dst->network_error, sizeof(dst->network_error), "%s", src->network_error);
 
+    snprintf(dst->server_status, sizeof(dst->server_status), "%s", src->server_status);
     dst->host_running = src->host_running;
     dst->display_count = src->display_count;
     dst->launch_at_login = src->launch_at_login;
@@ -628,7 +615,7 @@ void tr_panel_merge_live_state(tr_panel_state_t *dst, const tr_panel_state_t *sr
     }
 
     if (dst->peer_count == 0 && src->peer_count > 0) {
-        size_t n = src->peer_count <= TR_TS_MAX_PEERS ? src->peer_count : TR_TS_MAX_PEERS;
+        size_t n = src->peer_count <= TR_MAX_PEERS ? src->peer_count : TR_MAX_PEERS;
         memcpy(dst->peers, src->peers, n * sizeof(dst->peers[0]));
         dst->peer_count = n;
     }
@@ -642,7 +629,7 @@ void tr_panel_merge_live_state(tr_panel_state_t *dst, const tr_panel_state_t *sr
 void tr_panel_populate_preview_state(tr_panel_state_t *st) {
     memset(st, 0, sizeof(*st));
     snprintf(st->hostname, sizeof(st->hostname), "omarchy-workstation");
-    snprintf(st->url, sizeof(st->url), "https://omarchy-workstation.tail9a2f.ts.net:7443");
+    snprintf(st->url, sizeof(st->url), "https://omarchy-workstation.example.org:7443");
     snprintf(st->version, sizeof(st->version), "%s", TAILREMOTE_VERSION);
     st->host_running = true;
     st->active_sessions = 0;
@@ -659,7 +646,7 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
                  "https://github.com/LewisOrton/tailremote/releases/tag/v%s", preview_upd);
     }
 
-    st->share_tab = TR_TAB_TAILSCALE;
+    st->share_tab = TR_TAB_SERVER;
     st->direct_enabled = false;
     st->direct_port = 7444;
     snprintf(st->direct_token, sizeof(st->direct_token), "a8f3c92e1b4d7065");
@@ -671,16 +658,16 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
 
     /* Peer 0: Online direct low-latency */
     snprintf(st->peers[0].hostname, sizeof(st->peers[0].hostname), "macbook-pro");
-    snprintf(st->peers[0].dns, sizeof(st->peers[0].dns), "macbook-pro.tail9a2f.ts.net");
-    snprintf(st->peers[0].url, sizeof(st->peers[0].url), "https://macbook-pro.tail9a2f.ts.net:7443");
+    snprintf(st->peers[0].dns, sizeof(st->peers[0].dns), "macbook-pro.example.org");
+    snprintf(st->peers[0].url, sizeof(st->peers[0].url), "https://macbook-pro.example.org:7443");
     st->peers[0].online = true;
     st->peers[0].is_relayed = false;
     st->peers[0].latency_ms = 11;
 
     /* Peer 1: Online DERP relayed */
     snprintf(st->peers[1].hostname, sizeof(st->peers[1].hostname), "studio-desktop");
-    snprintf(st->peers[1].dns, sizeof(st->peers[1].dns), "studio-desktop.tail9a2f.ts.net");
-    snprintf(st->peers[1].url, sizeof(st->peers[1].url), "https://studio-desktop.tail9a2f.ts.net:7443");
+    snprintf(st->peers[1].dns, sizeof(st->peers[1].dns), "studio-desktop.example.org");
+    snprintf(st->peers[1].url, sizeof(st->peers[1].url), "https://studio-desktop.example.org:7443");
     snprintf(st->peers[1].relay, sizeof(st->peers[1].relay), "sjc");
     st->peers[1].online = true;
     st->peers[1].is_relayed = true;
@@ -689,8 +676,8 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
 
     /* Peer 2: Offline wakeable */
     snprintf(st->peers[2].hostname, sizeof(st->peers[2].hostname), "thinkpad-x1");
-    snprintf(st->peers[2].dns, sizeof(st->peers[2].dns), "thinkpad-x1.tail9a2f.ts.net");
-    snprintf(st->peers[2].url, sizeof(st->peers[2].url), "https://thinkpad-x1.tail9a2f.ts.net:7443");
+    snprintf(st->peers[2].dns, sizeof(st->peers[2].dns), "thinkpad-x1.example.org");
+    snprintf(st->peers[2].url, sizeof(st->peers[2].url), "https://thinkpad-x1.example.org:7443");
     st->peers[2].online = false;
     st->peers[2].can_wake = true;
     st->peers[2].latency_ms = -1;

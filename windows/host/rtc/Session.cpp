@@ -72,13 +72,11 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     cfg.min_bitrate_bps = 300000u;
     cfg.max_bitrate_bps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
     cfg.mtu = 1200u;
-    cfg.tailscale_only = 1;
 
 #ifdef TAILREMOTE_ADDRESS_BOOK
     external_ = std::move(external);
     if (external_) {
         if (!external_->started || !external_->validInput || !externalActive()) return;
-        cfg.tailscale_only = 0;
         cfg.mtu = 1150;
         transport_ = tailrtc_create_external(&cfg, &external_->io);
     } else
@@ -342,8 +340,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
     constexpr bool external = false;
 #endif
     if (!external && ip.empty()) {
-        errOut = direct ? "No local network interface IP available"
-                        : "No Tailscale IPv4 address available";
+        errOut = "No local network interface IP available";
         return false;
     }
 
@@ -386,8 +383,6 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
 
         tailrtc_set_preferred_codec(transport_, wantH265 ? "H265" : "H264");
         tailrtc_set_prefer_h265_main10(transport_, wantMain10 ? 1 : 0);
-        const bool tailscaleOnly = !external && !direct && ip != "127.0.0.1" && ip != "::1";
-        tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 
         int rc = tailrtc_handle_offer(transport_, offer.c_str(), external ? nullptr : hostIps, external ? 0 : 1,

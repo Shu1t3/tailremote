@@ -8,7 +8,6 @@
 
 namespace tv {
 
-struct TailnetPeer;
 
 struct LanInterface {
     std::string name;
@@ -70,13 +69,11 @@ std::vector<LanInterface> activeLanInterfaces();
 bool sendMagicPacket(std::string_view mac, std::string_view broadcast, std::string* errOut = nullptr, int* statusOut = nullptr);
 
 std::vector<CachedPeerWol> loadCachedPeers();
-void cacheOnlinePeers(const std::vector<TailnetPeer>& peers);
 std::optional<CachedPeerWol> findCachedPeer(std::string_view query);
 
 WakeResult wakeInterfaces(
     const std::vector<LanInterface>& interfaces,
     std::string_view broadcastOverride,
-    const std::vector<TailnetPeer>& onlinePeers,
     std::string_view localDeviceName);
 #endif
 

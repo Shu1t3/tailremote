@@ -21,7 +21,8 @@ static void check_external_transport(const char *offer)
     tailrtc_transport_t t = {TAILRTC_TRANSPORT_VERSION, sizeof(t), &closed,
                              external_send, external_close};
     tailrtc_config_t vpn = {0};
-    vpn.tailscale_only = 1;
+    vpn.reserved_network_policy = 1;
+    CHECK(tailrtc_create(&vpn) == NULL);
     CHECK(tailrtc_create_external(&vpn, &t) == NULL);
     ++t.version;
     CHECK(tailrtc_create_external(NULL, &t) == NULL);
@@ -561,8 +562,6 @@ int main(void)
     /* Scenario 4: Dual-stack IPv6 [::1] loopback session (ICE/STUN + DTLS + SRTP video) */
     run_ipv6_loopback_session_scenario();
 
-    /* Scenario 5: Tailscale-only enforcement rejects non-Tailscale candidates & packets */
-    run_tailscale_only_rejection_scenario();
 
     /* Scenario 6: Evicted out-of-history NACK triggers keyframe request without RTX */
     run_nack_evicted_keyframe_scenario();

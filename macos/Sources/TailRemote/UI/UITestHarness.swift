@@ -153,8 +153,6 @@ enum UITestHarness {
         model.performBatch {
             model.screenRecording = true
             model.accessibility = true
-            model.remoteURL = "https://smoke-mac.ts.net:7443"
-            model.networkError = nil
             model.directEnabled = true
             model.directToken = "0123456789abcdef0123456789abcdef"
             model.directInterfaces = ifaces
@@ -167,7 +165,7 @@ enum UITestHarness {
 
         check(vc.directTabBtn.control.accessibilityPerformPress(), "smoke-tab-direct")
         win.layoutIfNeeded()
-        check(model.shareTab == .direct && !vc.directCard.view.isHidden, "smoke-tab-direct-state")
+        check(!vc.directCard.view.isHidden, "smoke-tab-direct-state")
 
         check(vc.directCard.portPill.accessibilityPerformPress(), "smoke-popover-open")
         pump(0.02)
@@ -197,10 +195,8 @@ enum UITestHarness {
         pump(0.02)
         check(vc.directCard.portPill.accessibilityPerformPress(), "smoke-disabled-popover-close")
 
-        check(vc.tailscaleTabBtn.control.accessibilityPerformPress(), "smoke-tab-ts")
-        win.layoutIfNeeded()
-        check(model.shareTab == .tailscale && !vc.tailscaleCard.view.isHidden, "smoke-tab-ts-state")
-
+        model.directEnabled = true
+        model.directError = nil
         let prevConnections = model.connections
         model.connections = 1
         win.appearance = NSAppearance(named: .darkAqua)
@@ -365,10 +361,7 @@ enum UITestHarness {
                 if !ready { popoverOpen = false }
             case 3:
                 if isOpen && model.screenRecording && model.accessibility {
-                    let toTailscale = (nextRand(&state) & 1) == 0
-                    let btn = toTailscale ? vc.tailscaleTabBtn.control : vc.directTabBtn.control
-                    _ = btn.accessibilityPerformPress()
-                    if toTailscale { popoverOpen = false }
+                    _ = vc.directTabBtn.control.accessibilityPerformPress()
                 }
             case 4:
                 let on = (nextRand(&state) & 1) == 1
@@ -381,7 +374,7 @@ enum UITestHarness {
                     model.directError = hasErr ? "Port in use" : nil
                 }
             case 5:
-                if isOpen && model.screenRecording && model.accessibility && model.shareTab == .direct {
+                if isOpen && model.screenRecording && model.accessibility {
                     vc.directCard.togglePortPopover()
                     popoverOpen.toggle()
                 }
@@ -398,8 +391,6 @@ enum UITestHarness {
                 let online = (nextRand(&state) & 1) == 1
                 let conns = online ? Int(nextRand(&state) % 3) : 0
                 model.performBatch {
-                    model.remoteURL = online ? "https://fuzz.ts.net:7443" : nil
-                    model.networkError = online ? nil : "HTTPS required"
                     model.connections = conns
                 }
             case 8:

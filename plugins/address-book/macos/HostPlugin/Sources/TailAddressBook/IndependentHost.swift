@@ -49,6 +49,14 @@ public final class IndependentStream: @unchecked Sendable {
 
 @MainActor
 public final class IndependentHost {
+    public var sessionCount: Int {
+        #if canImport(CBookTransport)
+        return stream == nil ? 0 : 1
+        #else
+        return 0
+        #endif
+    }
+
     private(set) var online = false
     private(set) var revoked = false
     private var probeDeadline: ContinuousClock.Instant?

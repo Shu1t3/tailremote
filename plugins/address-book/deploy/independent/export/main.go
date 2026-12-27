@@ -1,4 +1,4 @@
-// Publish only a validated TURN pair from read-only Caddy storage.
+// Publish only a validated TURN pair from read-only Caddy or Certbot storage.
 package main
 
 import (
@@ -19,16 +19,20 @@ type pair struct {
 }
 
 func load(dir, base, domain string, now time.Time) *pair {
+	return readPair(dir, base+".crt", base+".key", domain, now)
+}
+
+func readPair(dir, certPath, keyPath, domain string, now time.Time) *pair {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil
 	}
 	defer root.Close()
-	cert, err := root.ReadFile(base + ".crt")
+	cert, err := root.ReadFile(certPath)
 	if err != nil {
 		return nil
 	}
-	key, err := root.ReadFile(base + ".key")
+	key, err := root.ReadFile(keyPath)
 	if err != nil {
 		return nil
 	}
@@ -60,6 +64,24 @@ func syncPair(storage, dest, domain string, group int, now time.Time) error {
 			best = p
 		}
 	}
+	return publish(best, dest, domain, group, now)
+}
+
+// Certbot replaces relative links in live/<name> after renewal. Only this
+// lineage and its archive are mounted below storage, never the entire volume.
+func syncCertbot(storage, name, dest, domain string, group int, now time.Time) error {
+	if !strings.HasPrefix(name, "npm-") || strings.ContainsAny(name, "/\\") {
+		return errors.New("invalid NPM certificate name")
+	}
+	live := filepath.Join("live", name)
+	p := readPair(storage, filepath.Join(live, "fullchain.pem"), filepath.Join(live, "privkey.pem"), domain, now)
+	if p != nil && (len(p.leaf.DNSNames) != 1 || p.leaf.DNSNames[0] != domain || len(p.leaf.IPAddresses) != 0) {
+		return errors.New("expected a dedicated TURN certificate")
+	}
+	return publish(p, dest, domain, group, now)
+}
+
+func publish(best *pair, dest, domain string, group int, now time.Time) error {
 	if best == nil {
 		return errors.New("waiting for valid TURN certificate")
 	}
@@ -133,7 +155,12 @@ func main() {
 	}
 	waiting := false
 	for {
-		err := syncPair("/data/caddy/certificates", "/tls", domain, 65534, time.Now())
+		var err error
+		if name := os.Getenv("NPM_TURN_CERT"); name != "" {
+			err = syncCertbot("/npm", name, "/tls", domain, 65534, time.Now())
+		} else {
+			err = syncPair("/data/caddy/certificates", "/tls", domain, 65534, time.Now())
+		}
 		if err != nil && !waiting {
 			log.Print("TURN certificate unavailable, retrying")
 		}

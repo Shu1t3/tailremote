@@ -34,11 +34,29 @@ func TestPortalBrowser(t *testing.T) {
 		t.Skip("requires Python Playwright")
 	}
 	a := startTest(t, filepath.Join(t.TempDir(), "book.db"), "001234")
+	runPortalBrowser(t, a, "")
+}
+
+// Exercise a real signed registration, with its WSS presence supplied by the test.
+func TestPortalBrowserServerCard(t *testing.T) {
+	if os.Getenv("TAILREMOTE_BROWSER_TEST") != "1" {
+		t.Skip("requires Python Playwright")
+	}
+	f := newDeviceFixture(t)
+	d := f.postV2("", f.serverRegistration(), 201, "")
+	f.postV2("/"+d.ID+"/pin", `{"pin":"001234","confirmation":"001234"}`, 200, "")
+	f.a.signals = newSignalHub(nil)
+	f.a.signals.hosts[d.ID] = &signalHost{id: d.ID, control: true, last: f.now.Unix(), commands: signalCommands()}
+	runPortalBrowser(t, f.a, d.PublicID)
+}
+
+func runPortalBrowser(t *testing.T, a *api, publicID string) {
+	t.Helper()
 	a.origin = ""
 	server := httptest.NewTLSServer(a)
 	defer server.Close()
 	pin := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
-	cmd := exec.CommandContext(t.Context(), "python3", "../tests/portal.py", server.URL, base64.StdEncoding.EncodeToString(pin[:]))
+	cmd := exec.CommandContext(t.Context(), "python3", "../tests/portal.py", server.URL, base64.StdEncoding.EncodeToString(pin[:]), publicID)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

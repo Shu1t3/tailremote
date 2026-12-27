@@ -32,11 +32,41 @@ enum TailRemoteApp {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let host = HostController()
     #if ADDRESS_BOOK
+    private var updateTask: Task<Void, Never>?
+
+    private func scheduleForkUpdates() {
+        let bundle = Bundle.main.bundleURL
+        let helper = bundle.appendingPathComponent("Contents/Helpers/trbook-update")
+        guard bundle.pathExtension == "app",
+              (try? bundle.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == false,
+              FileManager.default.isExecutableFile(atPath: helper.path) else { return }
+        updateTask = Task { [weak self] in
+            var delay: Duration = .seconds(300)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: delay) } catch { return }
+                delay = .seconds(6 * 60 * 60)
+                guard let self else { return }
+                guard NSApp.modalWindow == nil, !self.registration.isSettingUp,
+                      self.host.media.sessionCount == 0,
+                      self.registration.independent.sessionCount == 0 else { continue }
+                let process = Process()
+                process.executableURL = helper
+                process.arguments = ["github"]
+                do { try process.run() }
+                catch { NSLog("TailRemote update: %@", error.localizedDescription) }
+            }
+        }
+    }
+
     private lazy var registration = DeviceRegistration(
         marker: SettingsStore.defaultURL.appendingPathExtension("managed"),
         shutdown: { [weak self] in await self?.server.stop() },
-        invalidate: { [weak self] in await self?.server.invalidateAccess() },
-        address: { [weak self] in self?.host.access?.url }
+        disableLAN: { [host] in
+            var config = host.directConfig
+            config.enabled = false
+            try SettingsStore.saveDirectNetwork(config)
+            host.directConfig = config
+        }
     )
     #endif
     private let updater: AppUpdater
@@ -120,11 +150,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             PlatformStatusCache.shared.invalidate()
         }
 
+        #if ADDRESS_BOOK
+        if !uiTestMode && !loginLaunch && !host.directConfig.enabled && registration.chooseInitialMode() {
+            host.directConfig.enabled = true
+        }
+        #endif
         let resources = Bundle.main.resourceURL!.appendingPathComponent("Web")
         let transfer = host.transfer
         server = HostHTTPServer(
             webRoot: resources,
-            port: uiTestMode ? 0 : TSAccess.localPort,
+            port: uiTestMode ? 0 : HostHTTPServer.localPort,
             handler: { [host] request in
                 await host.handle(request)
             },
@@ -146,36 +181,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return (entry.url, entry.name)
                 }
             },
-            commitManagedSession: { [host] id in
-                await host.media.replaceOtherClients(for: id)
-            },
-            closeManagedSession: { [host] id in
-                await host.media.close(sessionID: id)
-            },
             localKeyURL: uiTestMode ? nil : LocalKeyStore.defaultURL
         )
         #if ADDRESS_BOOK
         if !uiTestMode {
+            scheduleForkUpdates()
             if registration.serverMode {
                 registration.independent.makeCapture = { ServerCapture() }
                 registration.start()
                 Task {
-                    do { try await server.runStatusOnly { [registration] in await registration.serverStatus } }
+                    do {
+                        try await server.runStatusOnly { [registration] in
+                            await MainActor.run { (registration.serverStatus, registration.independent.sessionCount) }
+                        }
+                    }
                     catch { startupError = error.localizedDescription }
                 }
                 if !loginLaunch { registration.openServer() }
                 return
             }
-            host.media.onSessionConnected = { [weak server] id in Task { await server?.mediaConnected(id) } }
-            host.media.onSessionEnded = { [weak server] id in Task { await server?.mediaEnded(id) } }
-            registration.start()
         }
         #endif
-        #if ADDRESS_BOOK && DEBUG
-        ManagedAddress.openFromArguments(CommandLine.arguments) { url, name in
-            openViewerURL(url, peerName: name) { _ in }
-        }
-        #endif
+        if server.managed { host.directConfig.enabled = false }
         host.onDirectConfigChanged = { [server] config, done in
             guard let server else { done(nil); return }
             Task {
@@ -233,58 +260,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.mainWindow?.model.refreshLocal()
                 }
                 self.updater.startAutomaticChecks()
-                self.startTailnetObservers()
-                await self.connectTailnet()
+                self.mainWindow?.model.refreshPeers()
             } catch {
                 self.startupError = error.localizedDescription
             }
         }
     }
 
-    private var logTailnetErrors = false
-    private lazy var tailnetRecovery = TailnetRecoveryController(
-        sync: { [weak self] in
-            guard let self else { return true }
-            return await self.executeTailnetSync(logErrors: self.logTailnetErrors)
-        }
-    )
-    private var wakeObserver: NSObjectProtocol?
-    private var pathMonitor: NWPathMonitor?
-    private let pathMonitorQueue = DispatchQueue(label: "com.reddawn.tailremote.path-monitor", qos: .utility)
-    private var lastNetworkPathStatus: NWPath.Status?
-
-    private func startTailnetObservers() {
-        if wakeObserver == nil {
-            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didWakeNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.tailnetRecovery.handleWake()
-                }
-            }
-        }
-        if pathMonitor == nil {
-            let monitor = NWPathMonitor()
-            monitor.pathUpdateHandler = { [weak self] path in
-                let status = path.status
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    let hadInitialSnapshot = self.lastNetworkPathStatus != nil
-                    self.lastNetworkPathStatus = status
-                    if hadInitialSnapshot && status == .satisfied {
-                        self.tailnetRecovery.handleNetworkSatisfied(isConnected: self.isTailnetOnline)
-                    }
-                }
-            }
-            monitor.start(queue: pathMonitorQueue)
-            pathMonitor = monitor
-        }
-    }
-
     func applicationWillTerminate(_ notification: Notification) {
         #if ADDRESS_BOOK
+        updateTask?.cancel()
         registration.stop()
         #endif
         #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
@@ -295,56 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !uiTestMode, let server {
             LocalKeyStore.remove(at: LocalKeyStore.defaultURL, matching: server.localKey)
         }
-        tailnetRecovery.stop()
         menuDiscoveryGen &+= 1
-        pathMonitor?.cancel()
-        pathMonitor = nil
-        if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
-            self.wakeObserver = nil
-        }
-    }
-
-    private func connectTailnet() async {
-        await syncTailnetStatus(logErrors: true)
-        mainWindow?.model.refreshPeers(skipSync: true)
-    }
-
-    private func syncTailnetStatus(logErrors: Bool = false) async {
-        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
-        if UITestHarness.isEnabled(CommandLine.arguments) { return }
-        #endif
-        if logErrors { logTailnetErrors = true }
-        await tailnetRecovery.performSync()
-    }
-
-    private var isTailnetOnline: Bool { host.access?.online == true }
-
-    private func executeTailnetSync(logErrors: Bool) async -> Bool {
-        let wasConnected = isTailnetOnline
-        do {
-            let access = try await TSAccess.connectWithGrace(wasConnected: wasConnected)
-            guard !Task.isCancelled else { return isTailnetOnline }
-            await server.setRemoteURL(access.url)
-            host.access = access
-            host.networkError = access.online ? nil : TSAccess.AccessError.reconnecting.errorDescription
-        } catch is CancellationError {
-            return isTailnetOnline
-        } catch {
-            guard !Task.isCancelled else { return isTailnetOnline }
-            if TSAccess.preservesRemoteOriginOnError(error) {
-                await server.markRemoteUnavailable()
-            } else {
-                await server.setRemoteURL(nil)
-            }
-            host.access = nil
-            host.networkError = error.localizedDescription
-            if logErrors {
-                NSLog("TailRemote Tailscale: %@", error.localizedDescription)
-            }
-        }
-        mainWindow?.model.refreshLocal()
-        return isTailnetOnline
     }
 
     private static let peerItemTag = 100
@@ -406,7 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         #endif
-        let title = startupError ?? (host.access == nil
+        let title = startupError ?? (!host.directConfig.enabled
             ? AppLanguage.t("menu.local")
             : AppLanguage.t("menu.connected", ["count": "\(host.media.sessionCount)"]))
         menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
@@ -419,9 +355,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if ADDRESS_BOOK
         registration.addMenuItem(to: menu)
         #endif
-        if host.networkError != nil {
-            menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
-        }
         let updateTitle: String?
         switch updater.state {
         case .available(let release):
@@ -461,6 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuDiscoveryGen &+= 1
         openMenu = menu
         let gen = menuDiscoveryGen
+        guard host.directConfig.enabled, !server.managed else { return }
         PeerDiscovery.discover(recent: recent) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, let menu = self.openMenu, self.menuDiscoveryGen == gen else { return }
@@ -663,55 +597,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func openPeer(id: String, fallbackTitle: String) {
         guard !openingPeerIDs.contains(id) else { return }
         openingPeerIDs.append(id)
-        let presentError: @MainActor (Error) -> Void = { [weak self] error in
+        guard let peer = peers.first(where: { $0.id == id && $0.available }), let url = peer.url else {
+            openingPeerIDs.removeAll { $0 == id }
+            return
+        }
+        openViewerURL(url, peerName: peer.name) { [weak self] result in
             guard let self else { return }
             self.openingPeerIDs.removeAll { $0 == id }
-            NonModalAlert.presentError(
-                tag: "open-peer-failed",
-                title: AppLanguage.t("alert.openFailed", ["name": fallbackTitle]),
-                summary: AppLanguage.t("alert.checkTailscale"),
-                context: "Open remote desktop (\(fallbackTitle))",
-                rawError: error.localizedDescription,
-                status: "peer=\(fallbackTitle), tailscaleConnected=\(self.host.access != nil), networkError=\(self.host.networkError ?? "none")"
-            )
-        }
-        TSAccess.peers { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                switch result {
-                case .failure(let error):
-                    presentError(error)
-                case .success(let nodes):
-                    guard let node = nodes.first(where: { $0.ID == id && $0.Online }),
-                          let url = node.url else {
-                        presentError(CocoaError(.fileNoSuchFile))
-                        return
-                    }
-                    let matchedPeer = self.peers.first { $0.id == id }
-                    let peerName = matchedPeer?.name ?? fallbackTitle
-                    self.openViewerURL(url, peerName: peerName) { [weak self] openResult in
-                        guard let self else { return }
-                        guard openResult.opened else {
-                            self.openingPeerIDs.removeAll { $0 == id }
-                            return
-                        }
-                        self.recent[id] = matchedPeer?.hostName ?? ""
-                        self.hubModel?.setPeerViewing(id: id, viewing: true)
-                        let cooldown: TimeInterval = openResult.focusedExisting ? 0.5 : 3.0
-                        DispatchQueue.main.asyncAfter(deadline: .now() + cooldown) { [weak self] in
-                            PeerDiscovery.probeViewing(url: url) { actual in
-                                DispatchQueue.main.async {
-                                    guard let self else { return }
-                                    if let actual {
-                                        self.hubModel?.setPeerViewing(id: id, viewing: actual)
-                                    }
-                                    self.openingPeerIDs.removeAll { $0 == id }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            if result.opened { self.recent[id] = peer.hostName ?? "" }
         }
     }
 
@@ -730,12 +623,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let model = HubViewModel(
                 host: host,
                 updater: updater,
-                onSyncTailnet: { [weak self] done in
-                    Task {
-                        await self?.syncTailnetStatus()
-                        done()
-                    }
-                },
                 onOpenPeer: { [weak self] peer in self?.openPeer(id: peer.id, fallbackTitle: peer.name) },
                 onPeersUpdated: { [weak self] found in
                     self?.peers = found
@@ -744,6 +631,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 readRecent: { [weak self] in self?.recent ?? [:] }
             )
             #if ADDRESS_BOOK
+            model.openServer = { [weak self] in self?.registration.openServer() }
             model.openBookEntry = { [weak self] url, name in
                 self?.openViewerURL(url, peerName: name) { _ in }
             }
@@ -755,7 +643,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mainWindow?.show(refreshPeers: refreshPeers)
     }
 
-    @objc private func connectAgain() { Task { await connectTailnet() } }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         openMainWindow()

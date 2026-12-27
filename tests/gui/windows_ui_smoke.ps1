@@ -737,8 +737,8 @@ try {
         return $server.DirectEnabled -and $s.ContainsKey('DirCopyBtn') -and $s.ContainsKey('DirResetBtn') -and $s.ContainsKey('DirPortPill')
     } | Out-Null
 
-    if (-not $uia.Invoke($hwnd, 'TabTailscale')) { throw "UIA Invoke(TabTailscale) failed" }
-    Wait-Until -Label 'Tailscale tab active' -TimeoutMs 4000 -Condition {
+    if (-not $uia.Invoke($hwnd, 'TabServer')) { throw "UIA Invoke(TabServer) failed" }
+    Wait-Until -Label 'Server tab active' -TimeoutMs 4000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return $s.ContainsKey('Copy') -and (-not $s.ContainsKey('DirToggle'))
     } | Out-Null
@@ -869,7 +869,7 @@ try {
     $dpis = @(96, 120, 144, 192)
     $reopenCount = 0
     $seenActions = [System.Collections.Generic.HashSet[int]]::new()
-    $safeClickTargets = @('TabTailscale', 'TabDirect', 'Login', 'DirToggle', 'DirResetBtn')
+    $safeClickTargets = @('TabServer', 'TabDirect', 'Login', 'DirToggle', 'DirResetBtn')
 
     for ($i = 1; $i -le $FuzzActions; $i++) {
         $proc = $activeSession.Proc
@@ -893,7 +893,7 @@ try {
                 [void][WinGuiHarness]::SendThemeChanged($hwnd, 2000)
             }
             3 {
-                $tab = if ((& $nextRand 2) -eq 0) { 'TabDirect' } else { 'TabTailscale' }
+                $tab = if ((& $nextRand 2) -eq 0) { 'TabDirect' } else { 'TabServer' }
                 [void]$uia.Invoke($hwnd, $tab)
             }
             4 {

@@ -189,8 +189,8 @@ static void action_ai_fix(tr_wl_panel_t *p) {
     char prompt[1024];
     snprintf(prompt, sizeof(prompt),
              "Help me troubleshoot TailRemote on %s (host: %s). "
-             "Status: Tailscale=%s; tailremote host=%s%s%s. "
-             "Please help get Tailscale (tailscale up / serve), hardware video encoding "
+             "Status: Server=%s; tailremote host=%s%s%s. "
+             "Please help get server registration, hardware video encoding "
              "(NVENC / VA-API), and Wayland screen capture working cleanly.",
              platform_label,
              p->state.hostname[0] ? p->state.hostname : "linux-host",
@@ -276,7 +276,7 @@ static void action_toggle_direct(tr_wl_panel_t *p) {
         return;
     }
     if (p->state.direct_enabled && p->state.direct_addr_count == 0) {
-        p->state.direct_addr_count = tr_tailscale_local_ipv4s(p->state.direct_addrs, 8);
+        p->state.direct_addr_count = tr_local_ipv4s(p->state.direct_addrs, 8);
     }
     tr_panel_invalidate_refresh(p);
     tr_panel_update_direct_url_and_qr(&p->state);
@@ -575,9 +575,9 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
     case TR_HIT_CLOSE_BTN:
         p->running = false;
         break;
-    case TR_HIT_TAB_TAILSCALE:
-        if (p->state.share_tab != TR_TAB_TAILSCALE) {
-            p->state.share_tab = TR_TAB_TAILSCALE;
+    case TR_HIT_TAB_SERVER:
+        if (p->state.share_tab != TR_TAB_SERVER) {
+            p->state.share_tab = TR_TAB_SERVER;
             if (p->cfg.fuzz_steps == 0) (void)tr_settings_save_share_tab_is_direct(false);
             tr_panel_relayout(p);
         }

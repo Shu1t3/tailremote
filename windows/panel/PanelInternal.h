@@ -58,7 +58,7 @@ enum ID {
     Copy = 11,
     Login = 13,
     RemoteUnlock = 15,
-    TabTailscale = 20,
+    TabServer = 20,
     TabDirect = 21,
     DirToggle = 22,
     DirPortPill = 23,
@@ -69,7 +69,7 @@ enum ID {
     WinMinBtn = 28,
     WinCloseBtn = 29,
     FooterVersion = 30,
-    TsOpenConsole = 31,
+    EnrollHost = 31,
     TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
 #ifdef TAILREMOTE_ADDRESS_BOOK
@@ -81,7 +81,7 @@ enum ID {
 enum PortPopID { PortEdit = 151, PortApply = 152 };
 enum VddID { VddInstall = 301, VddCancel = 302 };
 
-enum class ShareTab { Tailscale, Direct };
+enum class ShareTab { Server, Direct };
 
 constexpr int kRowH = 56;
 constexpr int kHeaderH = 48;

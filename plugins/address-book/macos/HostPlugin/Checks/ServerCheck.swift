@@ -1,6 +1,16 @@
 import Foundation
 
 func checkServer(origin: String, exchange: (URLRequest) throws -> (Int, Data)) throws {
+    let token = "tr1_" + String(repeating: "A", count: 43)
+    let invite = try DeviceAPI.invitation("https://BOOK.example:443/#enroll=" + token)
+    precondition(invite.origin == "https://book.example" && invite.token == token)
+    for bad in ["http://book.example/", "https://user@book.example/", "https://book.example/a/",
+                "https://book.example/?secret=1/", "https://book.example/#x/"] {
+        precondition((try? DeviceAPI.invitation(bad + "#enroll=" + token)) == nil)
+    }
+    for bad in ["password", token + "a", String(token.dropLast()), token + "&x"] {
+        precondition((try? DeviceAPI.invitation("https://book.example/#enroll=" + bad)) == nil)
+    }
     let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: tmp) }
     precondition(DeviceMode.read(tmp) == .standalone)

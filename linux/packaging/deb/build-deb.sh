@@ -177,8 +177,8 @@ Homepage: https://tailremote.com
 Installed-Size: ${INSTALLED_SIZE}
 Depends: ${DEPENDS}
 Recommends: ${RECOMMENDS}
-Suggests: tailscale, libnotify-bin
-Description: Native Wayland remote desktop host over Tailscale
+Suggests: libnotify-bin
+Description: Native Wayland remote desktop host for LAN and server access
  Pure-C11 remote desktop host for Wayland (GNOME, KDE, Hyprland, Sway, Omarchy)
  with hardware-accelerated video encoding and WebRTC streaming.
 EOF

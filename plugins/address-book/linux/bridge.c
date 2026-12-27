@@ -8,6 +8,8 @@
 
 /* Load only from the executable directory. Never unload a Go runtime. */
 static TRBookFn call;
+static TRBookRemoteFn remote;
+TRBookRemoteFn tr_book_remote(void) { return remote; }
 static TRBookFreeFn release;
 static char directory[PATH_MAX];
 
@@ -23,6 +25,7 @@ bool tr_book_load(const char *dir) {
     strcpy(slash, "/libtrbook.so");
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) return false;
+    remote = (TRBookRemoteFn)dlsym(lib, "TRBookRemote");
     release = (TRBookFreeFn)dlsym(lib, "TRBookFree");
     if (!release) return false;
     strcpy(directory, dir);

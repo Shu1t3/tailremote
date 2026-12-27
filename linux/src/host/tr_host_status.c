@@ -75,6 +75,21 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     tr_jb_kv_str(&jb, "deviceType", host->device_type ? host->device_type : "desktop");
     tr_jb_kv_str(&jb, "language", "en");
     tr_jb_kv_str(&jb, "url", host->url);
+    if (local && host->managed) {
+        char status[256] = "Server unavailable";
+#ifdef TR_ADDRESS_BOOK
+        TRBookRemoteFn call = tr_book_remote();
+        if (call && call(TR_BOOK_ABI, TRB_VERSION, 0, NULL, 0, 0, 0) == sizeof(TRBookEvent)) {
+            char value[sizeof(status)];
+            int n = call(TR_BOOK_ABI, TRB_STATUS, 0, value, sizeof(value)-1, 0, 0);
+            if (n > 0 && (size_t)n < sizeof(value)) {
+                memcpy(status, value, n);
+                status[n] = 0;
+            }
+        }
+#endif
+        tr_jb_kv_str(&jb, "serverStatus", status);
+    }
     tr_jb_kv_bool(&jb, "screenRecording", disp_count > 0);
     tr_jb_kv_bool(&jb, "accessibility", true);
 
@@ -96,8 +111,10 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
         if (host->sessions[i]) active_count++;
     }
+#ifdef TR_ADDRESS_BOOK
+    if (atomic_load(&host->book_ready)) active_count++;
+#endif
     tr_jb_kv_uint(&jb, "connections", active_count);
-    tr_jb_kv_str(&jb, "networkError", host->ts.error);
     tr_jb_kv_bool(&jb, "launchAtLogin", false);
     tr_jb_kv_bool(&jb, "remoteUnlock", false);
     tr_jb_kv_bool(&jb, "displayModes", cap_modes);
@@ -131,12 +148,6 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         tr_jb_kv_uint(&jb, "framesEncoded", atomic_load(&s->frames_encoded));
         if (backend[0]) tr_jb_kv_str(&jb, "encoder", backend);
         tr_jb_kv_str(&jb, "capture", atomic_load(&s->capture_dmabuf) ? "dmabuf" : "shm");
-        if (!s->direct) {
-            char npath[96] = {0};
-            if (tr_tailscale_peer_network_path(&host->ts, s->owner, npath, sizeof(npath))) {
-                tr_jb_kv_str(&jb, "networkPath", npath);
-            }
-        }
         tr_jb_obj_end(&jb);
     }
     tr_jb_arr_end(&jb);
@@ -148,7 +159,7 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     tr_jb_key(&jb, "update");
     write_update_json(&jb, &host->update);
 
-    if (local && !host->cfg.direct_mode) {
+    if (local && !host->managed && !host->cfg.direct_mode) {
         bool dn_enabled = (host->direct_http != NULL);
         uint16_t dn_port = host->direct_port ? host->direct_port : TR_DIRECT_DEFAULT_PORT;
         tr_jb_kv_obj_begin(&jb, "direct");
@@ -174,7 +185,6 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         if (host->omarchy.surface[0]) tr_jb_kv_str(&jb, "surface", host->omarchy.surface);
         tr_jb_obj_end(&jb);
     }
-    tr_ts_status_t ts_snap = host->ts;
     pthread_mutex_unlock(&host->mu);
 
     tr_lan_iface_t lans[16];
@@ -203,22 +213,7 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         size_t row_n = 0;
 
         for (size_t i = 0; i < cached_n; ++i) {
-            bool is_online = false;
             const char *last_seen = NULL;
-            for (size_t p = 0; p < ts_snap.peer_count; ++p) {
-                const tr_ts_peer_t *tp = &ts_snap.peers[p];
-                bool match = (cached[i].id[0] && tp->id[0] && strcmp(cached[i].id, tp->id) == 0) ||
-                             (cached[i].dns[0] && tp->dns[0] && strcmp(cached[i].dns, tp->dns) == 0);
-                if (match) {
-                    is_online = tp->online;
-                    if (tp->last_seen[0] && strncmp(tp->last_seen, "0001-", 5) != 0 &&
-                        tp->last_seen_epoch > 0) {
-                        last_seen = tp->last_seen;
-                    }
-                    break;
-                }
-            }
-            if (is_online) continue;
             for (size_t li = 0; li < cached[i].lan_count; ++li) {
                 const tr_lan_iface_t *matched_lan = NULL;
                 for (size_t k = 0; k < lan_n; ++k) {
@@ -278,19 +273,6 @@ void tr_host_handle_status(tr_host_t *host, tailhttp_conn_t *conn,
     tr_host_reap_stale_sessions(host);
     size_t jlen = 0;
     char *json = build_status_json(host, req, is_direct_req, &jlen);
-#ifdef TR_ADDRESS_BOOK
-    if (host->managed && !tr_host_is_local_request(host, req, is_direct_req)) {
-        char *safe = tr_book_call("status", json, NULL, NULL, NULL);
-        free(json);
-        if (!safe || *safe == '!') {
-            free(safe);
-            tailhttp_send_error(conn, 403, "Managed status unavailable.", NULL, false);
-            return;
-        }
-        json = safe;
-        jlen = strlen(json);
-    }
-#endif
     tailhttp_send_json(conn, 200, json, jlen, NULL);
     free(json);
 }
@@ -406,21 +388,6 @@ void tr_host_handle_index_html(tr_host_t *host, tailhttp_conn_t *conn, const tai
         return;
     }
 
-#ifdef TR_ADDRESS_BOOK
-    if (host->managed && !tr_host_is_local_request(host, req, is_direct_req)) {
-        char *script = tr_book_call("script", NULL, NULL, NULL, NULL);
-        char *page = NULL;
-        if (script && *script && *script != '!' &&
-            asprintf(&page, "%.*s%s%s", (int)(script_pos-html), html, script, script_pos) >= 0) {
-            tailhttp_send_bytes(conn, 200, "text/html; charset=utf-8", page, strlen(page),
-                                "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\n");
-            free(page);
-        } else tailhttp_send_error(conn, 403, "Viewer unavailable.", NULL, false);
-        free(script);
-        free(html);
-        return;
-    }
-#endif
     size_t status_len = 0;
     char *status_json = build_status_json(host, req, is_direct_req, &status_len);
     size_t safe_len = 0;
@@ -530,7 +497,6 @@ void tr_host_handle_wake(tr_host_t *host, tailhttp_conn_t *conn,
     char hostname[128] = {0};
     pthread_mutex_lock(&host->mu);
     snprintf(hostname, sizeof(hostname), "%s", host->hostname);
-    uint16_t https_port = host->cfg.https_port;
     pthread_mutex_unlock(&host->mu);
 
     tr_wol_wake_result_t wr;
@@ -547,56 +513,9 @@ void tr_host_handle_wake(tr_host_t *host, tailhttp_conn_t *conn,
                               : 0;
 
         if (target_n > 0) {
-            bool needs_relay = false;
-            for (size_t i = 0; i < target_n; ++i) {
-                bool is_local = (!target_ifaces[i].subnet[0] && !target_ifaces[i].ip[0]) ||
-                                tr_wol_matches_subnet(lans, lan_n, target_ifaces[i].subnet, target_ifaces[i].ip);
-                if (!is_local) {
-                    needs_relay = true;
-                    break;
-                }
-            }
             int64_t wake_deadline_ms = (int64_t)tr_host_now_ms() + TR_WOL_WAKE_DEADLINE_MS;
-            tr_wol_online_peer_t online_peers[TR_WOL_MAX_CACHED_PEERS];
-            size_t online_n = 0;
-            if (needs_relay) {
-                tr_ts_status_t fresh_ts;
-                if (tr_tailscale_query(&fresh_ts, https_port) == 0) {
-                    pthread_mutex_lock(&host->mu);
-                    host->ts = fresh_ts;
-                    pthread_mutex_unlock(&host->mu);
-                } else {
-                    pthread_mutex_lock(&host->mu);
-                    fresh_ts = host->ts;
-                    pthread_mutex_unlock(&host->mu);
-                }
-                const char *ids[TR_TS_MAX_PEERS];
-                const char *names[TR_TS_MAX_PEERS];
-                const char *dns_list[TR_TS_MAX_PEERS];
-                size_t cand_n = 0;
-                for (size_t i = 0; i < fresh_ts.peer_count && cand_n < TR_TS_MAX_PEERS; ++i) {
-                    const tr_ts_peer_t *tp = &fresh_ts.peers[i];
-                    if (!tp->online || !tp->dns[0]) continue;
-                    if (tp->os[0] && (strcasecmp(tp->os, "ios") == 0 || strcasecmp(tp->os, "android") == 0)) {
-                        continue;
-                    }
-                    ids[cand_n] = tp->id;
-                    names[cand_n] = tp->hostname;
-                    dns_list[cand_n] = tp->dns;
-                    cand_n++;
-                }
-                if (cand_n > 0) {
-                    int64_t probe_deadline = (int64_t)tr_host_now_ms() + (TR_WOL_WAKE_DEADLINE_MS / 2);
-                    if (probe_deadline > wake_deadline_ms - 2500) {
-                        probe_deadline = wake_deadline_ms - 2500;
-                    }
-                    online_n = tr_wol_probe_online_peers_deadline(ids, names, dns_list, cand_n,
-                                                                  probe_deadline,
-                                                                  online_peers, TR_WOL_MAX_CACHED_PEERS);
-                }
-            }
             tr_wol_wake_interfaces_deadline(target_ifaces, target_n, bcast_in[0] ? bcast_in : NULL,
-                                            online_peers, online_n, hostname, lans, lan_n,
+                                            NULL, 0, hostname, lans, lan_n,
                                             NULL, NULL, NULL, wake_deadline_ms, &wr);
             if (!wr.ok) {
                 tailhttp_send_error(conn, wr.http_status ? wr.http_status : 500,

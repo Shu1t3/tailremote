@@ -24,8 +24,12 @@
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_tailremote._tcp</string>
+    </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>TailRemote connects your browser to this Mac over your Tailscale network.</string>
+    <string>TailRemote uses your local network to find computers and accept LAN connections when you enable LAN.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Stream this Mac’s system audio when the viewer turns sound on.</string>
 </dict>

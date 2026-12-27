@@ -11,7 +11,7 @@
 #include "tr_input.h"
 #include "tr_json.h"
 #include "tr_omarchy.h"
-#include "tr_tailscale.h"
+#include "tr_lan.h"
 #include "mdns/tr_mdns.h"
 #include "transfer/tr_transfer.h"
 #include "tailrtc.h"
@@ -44,6 +44,10 @@ typedef struct {
 } auth_fail_entry_t;
 
 typedef struct tr_session {
+#ifdef TR_ADDRESS_BOOK
+    tr_book_path path;
+    bool started;
+#endif
     bool in_use;
     char id[40];
     char owner[64];
@@ -51,7 +55,6 @@ typedef struct tr_session {
     char display_id[64];
     char host_ip[64];
     bool direct;
-    bool managed;
     int fps;
     uint32_t max_bitrate_bps;
     bool show_cursor;
@@ -103,8 +106,6 @@ struct tr_host {
     bool local_key_written;
     char url[320];
     tr_vdisp_state_t vdisp;
-    bool serve_started;
-    bool serve_owned;
 
     tailhttp_server_t *http;
     tailhttp_server_t *direct_http;
@@ -114,7 +115,6 @@ struct tr_host {
     char direct_error[192];
     tr_transfer_t *transfer;
     tr_input_t *input;
-    tr_ts_status_t ts;
     tr_omarchy_theme_t omarchy;
     tr_sleep_inhibit_t sleep_inhibit;
     tr_update_info_t update;
@@ -136,6 +136,7 @@ struct tr_host {
     char last_session_error[256];
 
     bool managed;
+    int lan_lock;
 #ifdef TR_ADDRESS_BOOK
     char book_dir[PATH_MAX];
     pthread_t book_thread;
@@ -191,6 +192,7 @@ void tr_host_handle_peers(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
 /* tr_host_media.c */
 void tr_host_media_on_datachannel_open(tr_session_t *s, const char *label);
 void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, size_t len);
+tailrtc_config_t tr_host_rtc_config(tr_session_t *s);
 tailrtc_t *tr_host_create_rtc(tr_session_t *s);
 tr_capture_t *tr_host_create_capture(tr_session_t *s);
 void tr_host_start_audio(tr_session_t *s);
@@ -198,7 +200,7 @@ void tr_host_teardown_session_resources(tr_session_t *s);
 
 /* tr_host_offer.c */
 void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
-                          bool is_direct_req, uint64_t offer_direct_gen, char *reservation);
+                          bool is_direct_req, uint64_t offer_direct_gen);
 
 /* tr_host_sessions.c */
 bool tr_host_parse_valid_fps(const tr_jv_t *v, int *out);

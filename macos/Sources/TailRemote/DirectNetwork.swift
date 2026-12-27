@@ -6,7 +6,7 @@ struct DirectNetworkConfig: Equatable, Sendable {
     static let defaultPort: UInt16 = 7444
 
     static func isValidPort(_ port: Int) -> Bool {
-        (1024...65535).contains(port) && port != Int(TSAccess.localPort) && port != TSAccess.remotePort
+        (1024...65535).contains(port) && port != Int(HostHTTPServer.localPort) && port != 7443
     }
 
     static func isValidPort(_ port: UInt16) -> Bool {
@@ -18,7 +18,7 @@ struct DirectNetworkConfig: Equatable, Sendable {
     var token: String = ""
 
     var dictionary: [String: Any] {
-        ["enabled": enabled, "port": Int(port), "token": token]
+        ["enabled": enabled, "lanOptIn": enabled, "port": Int(port), "token": token]
     }
 
     init(enabled: Bool = false, port: UInt16 = defaultPort, token: String = "") {
@@ -102,15 +102,25 @@ struct DirectNetworkInterface: Equatable, Sendable {
 
 enum DirectNetwork {
     static func interfaces() -> [DirectNetworkInterface] {
-        enumerateInterfaces(collectLinkLocal: false).active
+        let available = Set(WakeOnLAN.activeLANInterfaces().map(\.ip))
+        return enumerateInterfaces(collectLinkLocal: false).active.filter { available.contains($0.address) }
+    }
+
+    static func allowsLANPeer(_ raw: String, interfaces: [LANInterface]? = nil) -> Bool {
+        let ip = normalizeMappedIPv4(raw)
+        var addr = in_addr()
+        guard inet_pton(AF_INET, ip, &addr) == 1 else { return false }
+        if ip.hasPrefix("127.") { return true }
+        return WakeOnLAN.matchesSubnet(interfaces: interfaces ?? WakeOnLAN.activeLANInterfaces(), subnet: nil, ip: ip)
     }
 
     static func resolveHostIP(hostHeader: String?, clientIP: String?) -> String? {
         let lists = enumerateInterfaces(collectLinkLocal: true)
+        let available = Set(WakeOnLAN.activeLANInterfaces().map(\.ip))
         return resolveHostIP(
             hostHeader: hostHeader,
             clientIP: clientIP,
-            active: lists.active,
+            active: lists.active.filter { available.contains($0.address) },
             linkLocal: lists.linkLocal
         )
     }
@@ -274,12 +284,6 @@ enum DirectNetwork {
     private static func classify(ip: String, interfaceName: String) -> String {
         let parts = ip.split(separator: ".").compactMap { Int($0) }
         if parts.count == 4 {
-            if parts[0] == 100 && (64...127).contains(parts[1]) {
-                return "VPN"
-            }
-            if interfaceName.hasPrefix("utun") || interfaceName.hasPrefix("wg") || interfaceName.hasPrefix("zt") {
-                return "VPN"
-            }
             if parts[0] == 192 && parts[1] == 168 {
                 return "LAN"
             }
@@ -293,7 +297,6 @@ enum DirectNetwork {
     private static func sortRank(_ item: DirectNetworkInterface) -> Int {
         if item.label.hasPrefix("LAN") && item.name.hasPrefix("en") { return 0 }
         if item.label.hasPrefix("LAN") { return 1 }
-        if item.label.hasPrefix("VPN") { return 2 }
         if item.label.hasPrefix("Private") { return 3 }
         return 4
     }
@@ -412,12 +415,15 @@ enum SettingsStore {
     }
 
     static func loadDirectNetwork(
-        from url: URL = defaultURL,
-        tailscaleInstalled: () -> Bool = { TSAccess.isInstalled() }
+        from url: URL = defaultURL
     ) -> DirectNetworkConfig {
         let root = readDictionary(from: url)
         if let sub = root["directNetwork"] as? [String: Any] {
+            // Earlier versions auto-enabled LAN. Retain the port and token but
+            // require a deliberate choice before binding on the first upgrade.
+            let optedIn = JSONObject.bool(sub, "lanOptIn") == true
             if var decoded = DirectNetworkConfig(dictionary: sub) {
+                decoded.enabled = optedIn && decoded.enabled
                 if decoded.port == 0 { decoded.port = DirectNetworkConfig.defaultPort }
                 return decoded
             }
@@ -425,10 +431,10 @@ enum SettingsStore {
                 let port = JSONObject.int(sub, "port").flatMap { (1...65535).contains($0) ? UInt16($0) : nil }
                     ?? DirectNetworkConfig.defaultPort
                 let token = (sub["token"] as? String) ?? ""
-                return DirectNetworkConfig(enabled: enabled, port: port, token: token)
+                return DirectNetworkConfig(enabled: optedIn && enabled, port: port, token: token)
             }
         }
-        return DirectNetworkConfig(enabled: !tailscaleInstalled())
+        return DirectNetworkConfig()
     }
 
     static func saveDirectNetwork(_ config: DirectNetworkConfig, to url: URL = defaultURL) throws {

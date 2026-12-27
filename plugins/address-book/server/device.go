@@ -87,6 +87,7 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 	now := a.now().Unix()
 	ctx := r.Context()
 	var in enrollment
+	var invited bool
 	var pin pinChange
 	var change modeChange
 	var key []byte
@@ -128,7 +129,8 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 			return
 		}
 		key, err = base64.StdEncoding.DecodeString(in.PublicKey)
-		if err != nil || len(key) != ed25519.PublicKeySize || subtle.ConstantTimeCompare(digest(in.Secret), a.secret) != 1 {
+		invited = subtle.ConstantTimeCompare(digest(in.Secret), a.secret) != 1
+		if err != nil || len(key) != ed25519.PublicKeySize || invited && (!v2 || a.invitations.lookup(in.Secret, now, false) == "") {
 			fail(w, 401, "unauthorized")
 			return
 		}
@@ -234,6 +236,12 @@ func (a *api) devicePost(w http.ResponseWriter, r *http.Request, id, action stri
 	status := 200
 	switch action {
 	case "register":
+		if invited {
+			if err = a.invitations.claim(ctx, tx, in.Secret, a.now().Unix()); err != nil {
+				reportBookError(w, err)
+				return
+			}
+		}
 		id, status, err = enroll(ctx, tx, key, in, mode, now)
 	case "mode":
 		err = switchToServer(ctx, tx, id, change.PublicID, now)

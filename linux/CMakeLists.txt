@@ -127,14 +127,13 @@ set(TR_LINUX_SOURCES
   src/util/tr_diag.c
   src/util/tr_hypr.c
   src/tr_settings.c
-  src/tr_tailscale.c
+  src/tr_lan.c
   src/transfer/tr_transfer.c
   src/transfer/tr_transfer_clipboard.c
   ${TR_WOL_SOURCES}
   src/mdns/tr_mdns.c
   src/host/tr_host.c
   src/host/tr_host_http.c
-  src/host/tr_tailscale_proxy_peer.c
   src/host/tr_host_status.c
   src/host/tr_host_peers.c
   src/host/tr_host_media.c
@@ -178,7 +177,6 @@ set(TR_LINUX_SOURCES
   src/tr_audio_pipewire.c
   src/tr_omarchy.c
   src/panel/tr_panel_state.c
-  src/panel/tr_panel_peers.c
   src/panel/tr_panel_theme.c
   src/panel/tr_panel_runtime.c
   src/panel/tr_panel_layout.c
@@ -254,7 +252,7 @@ if(TAILREMOTE_ADDRESS_BOOK)
   tr_address_book_runtime(tailremote)
   set(TR_BOOK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/address-book/linux")
   pkg_check_modules(TR_GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
-  target_sources(tailremote PRIVATE "${TR_BOOK_DIR}/bridge.c" "${TR_BOOK_DIR}/host.c" "${TR_BOOK_DIR}/panel.c")
+  target_sources(tailremote PRIVATE "${TR_BOOK_DIR}/bridge.c" "${TR_BOOK_DIR}/host.c" "${TR_BOOK_DIR}/remote_transport.c" "${TR_BOOK_DIR}/panel.c")
   target_include_directories(tailremote PRIVATE "${TR_BOOK_DIR}")
   target_compile_definitions(tailremote PRIVATE TR_ADDRESS_BOOK)
   target_link_libraries(tailremote PRIVATE PkgConfig::TR_GTK)
@@ -307,7 +305,7 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${TR_SHARED_DIR}"
   )
-  target_compile_definitions(test_update_check PRIVATE _GNU_SOURCE)
+  target_compile_definitions(test_update_check PRIVATE _GNU_SOURCE $<$<BOOL:${TAILREMOTE_ADDRESS_BOOK}>:TEST_SIGNED_UPDATER>)
   target_compile_options(test_update_check PRIVATE
     -Wall -Wextra -Werror
     $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
@@ -417,45 +415,6 @@ if(BUILD_TESTING)
   )
   add_test(NAME test_tailhttp_guards COMMAND test_tailhttp_guards)
 
-  add_executable(test_tailscale_proxy_peer
-    tests/test_tailscale_proxy_peer.c
-    src/host/tr_tailscale_proxy_peer.c
-  )
-  target_include_directories(test_tailscale_proxy_peer PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  )
-  target_compile_definitions(test_tailscale_proxy_peer PRIVATE _GNU_SOURCE)
-  target_compile_options(test_tailscale_proxy_peer PRIVATE -Wall -Wextra -Werror)
-  add_test(NAME test_tailscale_proxy_peer COMMAND test_tailscale_proxy_peer)
-
-  add_executable(test_tailscale
-    tests/test_tailscale.c
-    src/tr_tailscale.c
-    src/tr_json.c
-    src/tr_proc.c
-    src/util/tr_proc_spawn.c
-  )
-  target_include_directories(test_tailscale PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  )
-  target_compile_definitions(test_tailscale PRIVATE _GNU_SOURCE TR_TAILSCALE_TEST_HOOKS=1)
-  target_compile_options(test_tailscale PRIVATE
-    -Wall -Wextra -Werror
-    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
-  )
-  add_test(NAME test_tailscale COMMAND test_tailscale)
-
-  add_executable(test_serve_error_log
-    tests/test_serve_error_log.c
-  )
-  target_include_directories(test_serve_error_log PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  )
-  target_compile_definitions(test_serve_error_log PRIVATE _GNU_SOURCE)
-  target_compile_options(test_serve_error_log PRIVATE -Wall -Wextra -Werror)
-  add_test(NAME test_serve_error_log COMMAND test_serve_error_log)
-
   add_executable(test_transfer_sanitize
     tests/test_transfer_sanitize.c
     src/transfer/tr_transfer.c
@@ -543,7 +502,7 @@ if(BUILD_TESTING)
     src/mdns/tr_mdns.c
     ${TR_WOL_SOURCES}
     src/util/tr_curl.c
-    src/tr_tailscale.c
+    src/tr_lan.c
     src/tr_settings.c
     src/tr_json.c
     src/tr_proc.c
