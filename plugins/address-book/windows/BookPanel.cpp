@@ -15,10 +15,10 @@ bool openAdministration(HWND owner) {
     auto sep = path.rfind(L'\\');
     if (sep == path.npos) return false;
     path.resize(sep + 1);
-    auto exe = path + L"trbook-admin.exe";
+    auto exe = path + L"trbook-settings.exe";
     if ((INT_PTR)ShellExecuteW(owner, L"runas", exe.c_str(), L"gui", path.c_str(), SW_SHOWNORMAL) > 32) return true;
     if (GetLastError() != ERROR_CANCELLED)
-        MessageBoxW(owner, L"Не удалось запустить trbook-admin.exe из каталога TailRemote.", L"TailRemote", MB_ICONERROR);
+        MessageBoxW(owner, L"Не удалось запустить trbook-settings.exe из каталога TailRemote.", L"TailRemote", MB_ICONERROR);
     return false;
 }
 

@@ -110,20 +110,14 @@ jobs:
   smoke:
     needs: package
     runs-on: windows-latest
+    timeout-minutes: 8
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: msi
       - shell: pwsh
-        run: |
-          $msi = (Get-Item *.msi).FullName
-          $r = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -PassThru -Wait
-          if ($r.ExitCode) { throw "Install failed $($r.ExitCode)" }
-          foreach ($service in 'TailRemote','TailRemoteUpdate') {
-            if ((Get-Service $service).Status -ne 'Running') { throw $service }
-          }
-          $r = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru -Wait
-          if ($r.ExitCode) { throw "Uninstall failed $($r.ExitCode)" }
+        run: ./plugins/address-book/release/test-msi.ps1
   server:
     needs: version
     runs-on: ubuntu-latest

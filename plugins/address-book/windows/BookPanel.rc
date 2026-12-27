@@ -30,7 +30,7 @@ BEGIN
     PUSHBUTTON "Настроить сервер…", BOOK_ADMIN, 265, 293, 127, 18
 END
 
-// Read by trbook-admin.exe in resource-only mode. Keep IDs in sync with gui_windows.go.
+// Read by trbook-settings.exe in resource-only mode. Keep IDs in sync with gui_windows.go.
 6400 DIALOGEX 0, 0, 297, 176
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "TailRemote · Серверный режим"

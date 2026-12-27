@@ -5,6 +5,15 @@ function(tr_address_book_runtime host_target)
   set(dest "$<TARGET_FILE_DIR:${host_target}>")
   if(WIN32)
     set(library trbook.dll)
+    # The elevated registration dialog must not allocate a console. Keep the
+    # console build for commands that read a PIN from the terminal.
+    add_custom_target(trbook_settings
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${dest}"
+      COMMAND "${TR_BOOK_GO}" build -mod=readonly -trimpath -ldflags=-H=windowsgui
+              -o "${dest}/trbook-settings.exe" ./admin
+      WORKING_DIRECTORY "${CMAKE_CURRENT_FUNCTION_LIST_DIR}"
+      VERBATIM)
+    add_dependencies(${host_target} trbook_settings)
   else()
     set(library libtrbook.so)
   endif()

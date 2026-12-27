@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 import uuid
@@ -19,10 +20,19 @@ if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version) or any(
     int(n) > limit for n, limit in zip(args.version.split("."), (255, 255, 65535))
 ):
     parser.error("invalid MSI version")
-for name in ("TailRemote.exe", "tailremote.com", "trbook.dll", "trbook-admin.exe",
+for name in ("TailRemote.exe", "tailremote.com", "trbook.dll", "trbook-admin.exe", "trbook-settings.exe",
              "trbook-update.exe", "Web/index.html", "LICENSE"):
     if not (root / name).is_file():
         parser.error("missing " + name)
+
+# GUI entry points must not allocate a console on the interactive desktop.
+for name in ("TailRemote.exe", "trbook-settings.exe"):
+    with (root / name).open("rb") as stream:
+        stream.seek(0x3c)
+        pe_offset, = struct.unpack("<I", stream.read(4))
+        stream.seek(pe_offset + 24 + 68)  # PE signature, COFF header, Subsystem
+        if stream.read(2) != b"\x02\x00":
+            parser.error("expected Windows GUI subsystem: " + name)
 
 def add(parent, kind, **values):
     return ET.SubElement(parent, kind, values)
@@ -61,7 +71,7 @@ for path in sorted(root.rglob("*")):
     add(feature, "ComponentRef", Id=cid)
     if rel == "TailRemote.exe":
         add(file, "Shortcut", Id="StartMenu", Directory="ProgramMenuFolder", Name="TailRemote",
-            WorkingDirectory="INSTALLDIR", Advertise="yes", Arguments="--panel")
+            WorkingDirectory="INSTALLDIR", Advertise="yes")
     if rel in services:
         name, arguments = services[rel]
         add(comp, "ServiceInstall", Id=name + "Install", Name=name, DisplayName=name,
@@ -81,6 +91,15 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["msibuild", "host.msi", "-q",
                     "UPDATE `InstallExecuteSequence` SET `Sequence`=1501 WHERE `Action`='RemoveExistingProducts'"],
                    cwd=work, check=True)
+    # Type 18 + async/no-wait runs the installed GUI in the UI client after
+    # ExecuteAction succeeds. No launch on /qn, repair or removal.
+    host_id = ident("F", "TailRemote.exe")
+    condition = "NOT Installed AND NOT REMOVE AND UILevel >= 4"
+    subprocess.run(["msibuild", "host.msi", "-q",
+                    "INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) "
+                    f"VALUES ('LaunchTray', 210, '{host_id}', '--tray')",
+                    "-q", "INSERT INTO `InstallUISequence` (`Action`, `Condition`, `Sequence`) "
+                    f"VALUES ('LaunchTray', '{condition}', 1301)"], cwd=work, check=True)
     def table(name):
         return subprocess.check_output(["msiinfo", "export", "host.msi", name], cwd=work, text=True)
     for name in ("ServiceControl", "ServiceInstall"):
@@ -89,6 +108,11 @@ with tempfile.TemporaryDirectory() as tmp:
             raise RuntimeError("incorrect " + name)
     if "RemoveExistingProducts\t\t1501" not in table("InstallExecuteSequence") or "StartMenu" not in table("Shortcut"):
         raise RuntimeError("missing upgrade or shortcut")
+    ui = table("InstallUISequence").splitlines()
+    if ("ExecuteAction\t\t1300" not in ui or f"LaunchTray\t{condition}\t1301" not in ui or
+            f"LaunchTray\t210\t{host_id}\t--tray" not in table("CustomAction") or
+            "LaunchTray" in table("InstallExecuteSequence") or "--panel" in table("Shortcut")):
+        raise RuntimeError("incorrect tray launch")
     subprocess.run(["msiextract", "-C", "probe", "host.msi"], cwd=work, check=True, stdout=subprocess.DEVNULL)
     extracted, = (work / "probe").rglob("TailRemote.exe")
     for path in files:

@@ -1,6 +1,6 @@
 # Windows host
 
-Install the x64 MSI. It installs the TailRemote service under LocalSystem. Open TailRemote from the Start menu and choose **Сервер** → **Добавить этот ПК**. Confirm the administrator prompt, paste a one-time invitation link from the portal, check the server address and set a six-digit PIN. Verify the PIN in a browser and confirm remote control on the PC. The address book then shows the device ID and status.
+Install the x64 MSI. It installs the TailRemote service under LocalSystem. After an interactive installation, look for the TailRemote icon in the notification area, including hidden icons. Hover for host status or click to open the panel. You can also open TailRemote from the Start menu. Silent installation starts only the services. To register, choose **Сервер** → **Добавить этот ПК**. Confirm the administrator prompt, paste a one-time invitation link from the portal, check the server address and set a six-digit PIN. Verify the PIN in a browser and confirm remote control on the PC. The address book then shows the device ID and status.
 
 For an unmanaged computer, choose **LAN** and turn on sharing explicitly. LAN is off on a clean installation and when upgrading from a release that did not record explicit consent. The stored port and token are preserved. A managed or partially registered host does not open the LAN listener. Use **Настроить сервер…** to resume enrollment.
 

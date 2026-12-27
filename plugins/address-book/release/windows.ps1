@@ -26,7 +26,7 @@ try {
         if ($LASTEXITCODE) { throw "HTTP contract failed (AddressBook=$enabled)" }
     }
     $bundle = New-Item -ItemType Directory -Path "$work/TailRemote"
-    foreach ($file in 'TailRemote.exe','tailremote.com','trbook.dll','trbook-admin.exe','trbook-update.exe','LICENSE','THIRD_PARTY_LICENSES.md','Web') {
+    foreach ($file in 'TailRemote.exe','tailremote.com','trbook.dll','trbook-admin.exe','trbook-settings.exe','trbook-update.exe','LICENSE','THIRD_PARTY_LICENSES.md','Web') {
         Copy-Item -LiteralPath "$out/$file" -Destination $bundle.FullName -Recurse
     }
     Copy-Item "$PSScriptRoot/apply-windows.ps1" $bundle.FullName

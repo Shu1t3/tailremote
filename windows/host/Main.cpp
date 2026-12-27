@@ -5,6 +5,9 @@
 #include "Host.h"
 #include "I18n.h"
 #include "Json.h"
+#ifdef TAILREMOTE_ADDRESS_BOOK
+#include "BookTray.h"
+#endif
 #include "Service.h"
 #include "SettingsStore.h"
 #include "Preferences.h"
@@ -35,6 +38,7 @@ HANDLE stopEvent = nullptr;
 NOTIFYICONDATAW icon{sizeof(icon)};
 constexpr UINT tray = WM_APP + 1;
 constexpr UINT msgStartupWarning = WM_APP + 2;
+constexpr UINT msgTrayStatus = WM_APP + 3;
 UINT taskbarCreatedMsg = 0;
 
 std::mutex startupWarningMutex;
@@ -43,6 +47,9 @@ std::wstring startupWarningText;
 struct TrayUpdateState {
     std::string state;
     std::string available;
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    std::wstring status = L"Хост не отвечает";
+#endif
 };
 
 std::mutex trayUpdateMutex;
@@ -84,7 +91,12 @@ bool fetchTrayUpdateState(TrayUpdateState& out) {
     auto doc = tv::JsonDoc::parse(resp.body);
     if (!doc) return false;
     auto u = doc.root()["update"];
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    out.status = tv::i18n::toWide(trbook::trayStatus(doc.root()));
+    if (!u.isObject()) return true; // Managed hosts expose only local status.
+#else
     if (!u.isObject()) return false;
+#endif
     out.state = u.str("state", "idle");
     out.available = u.str("available");
     return true;
@@ -101,19 +113,28 @@ void sleepInterruptible(DWORD ms) {
     }
 }
 
-void pollUpdateStateLoop() {
+void pollUpdateStateLoop(HWND window) {
     sleepInterruptible(2000);
     while (!quitting) {
         TrayUpdateState next;
         bool inFlight = false;
-        if (fetchTrayUpdateState(next)) {
+        const bool ok = fetchTrayUpdateState(next);
+        if (ok) {
             inFlight = (next.state == "downloading" ||
                         next.state == "verifying" ||
                         next.state == "installing");
+        }
+        if (quitting) break;
+        {
             std::lock_guard lock(trayUpdateMutex);
             trayUpdateState = std::move(next);
         }
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        if (!quitting) PostMessageW(window, msgTrayStatus, 0, 0);
+        sleepInterruptible(inFlight ? 2000 : 5000);
+#else
         sleepInterruptible(inFlight ? 2000 : 15000);
+#endif
     }
 }
 
@@ -227,6 +248,19 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         Shell_NotifyIconW(NIM_ADD, &icon);
         return 0;
     }
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    if (msg == msgTrayStatus) {
+        std::wstring tip = L"TailRemote — ";
+        {
+            std::lock_guard lock(trayUpdateMutex);
+            tip += trayUpdateState.status;
+        }
+        wcsncpy_s(icon.szTip, tip.c_str(), _TRUNCATE);
+        // Explorer may not have been ready at login, or may have restarted.
+        if (!Shell_NotifyIconW(NIM_MODIFY, &icon)) Shell_NotifyIconW(NIM_ADD, &icon);
+        return 0;
+    }
+#endif
     if (msg == msgStartupWarning) {
         std::wstring text;
         {
@@ -249,6 +283,10 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         }
         std::wstring updateLabel = trayUpdateLabel(lang, cachedUpdate);
         HMENU menu = CreatePopupMenu();
+#ifdef TAILREMOTE_ADDRESS_BOOK
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, icon.szTip);
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+#endif
         AppendMenuW(menu, MF_STRING, 1, tv::i18n::tr(lang, tv::i18n::Key::TrayOpen).c_str());
         if (!updateLabel.empty()) {
             AppendMenuW(menu, MF_STRING, 3, updateLabel.c_str());
@@ -379,13 +417,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     }
     icon.hWnd = window; icon.uID = 1; icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     icon.uCallbackMessage = tray; icon.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
+#ifdef TAILREMOTE_ADDRESS_BOOK
+    wcscpy_s(icon.szTip, L"TailRemote — проверка состояния…");
+#else
     wcscpy_s(icon.szTip,L"TailRemote");
+#endif
     Shell_NotifyIconW(NIM_ADD, &icon);
     stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     int result = 0;
     std::thread host;
     std::thread bridge;
-    std::thread updatePoller(pollUpdateStateLoop);
+    std::thread updatePoller(pollUpdateStateLoop, window);
     if (serviceMode) bridge = std::thread(tv::runWgcTrayBridgeServer, std::cref(quitting));
     if (!serviceMode) {
         host = std::thread([&]{
